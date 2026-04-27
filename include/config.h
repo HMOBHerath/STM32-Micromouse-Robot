@@ -3,18 +3,26 @@
 
 #include <Arduino.h>
 
-// --- Motor Pins ---
-#define MOTOR_L_PWM    PA8
-#define MOTOR_R_PWM    PA9
-#define MOTOR_L_DIR    PB12
-#define MOTOR_R_DIR    PB13
+// --- Motor Pins (IN1/IN2 Dual Control + PWM) ---
+// Left Motor
+#define MOTOR_L_IN1    PA4
+#define MOTOR_L_IN2    PA5
+#define MOTOR_L_PWM    PA6
+
+// Right Motor
+#define MOTOR_R_IN1    PB12
+#define MOTOR_R_IN2    PB13
+#define MOTOR_R_PWM    PB14
+
+// Standby Pin
+#define MOTOR_STBY     PA7
 
 // --- Encoder Pins ---
 // Note: These must be pins that support external interrupts
 #define ENC_L_A        PA0
 #define ENC_L_B        PA1
 #define ENC_R_A        PB4
-#define ENC_R_B        PB5
+#define ENC_R_B        PB3
 
 // --- OLED Pins (I2C) ---
 // Defining display properties.
@@ -22,5 +30,13 @@
 #define SCREEN_HEIGHT  64
 #define OLED_RESET     -1 // -1 if sharing Arduino reset pin
 #define OLED_ADDR      0x3C
+#define OLED_SDA       PB7
+#define OLED_SCL       PB6
+
+// --- Encoder Resolution (ticks per revolution) ---
+// These might be different for each motor due to gear ratios
+#define TICKS_PER_REV_LEFT   357   // Left motor encoder ticks per revolution
+#define TICKS_PER_REV_RIGHT  355   // Right motor encoder ticks per revolution
+// UPDATE THESE VALUES if your encoders have different resolutions!
 
 #endif // CONFIG_H

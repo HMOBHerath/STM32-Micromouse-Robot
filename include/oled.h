@@ -3,7 +3,8 @@
 
 #include <Arduino.h>
 
-void OLED_Init(void);
-void OLED_PrintPIDTelemetry(float kp, float kd, float target, float speedL, float speedR, float pwmL, float pwmR);
+// Function prototypes
+void OLED_Init();
+void OLED_PrintPIDTelemetry(float Kp, float Kd, float targetSpeed, float speedL, float speedR, float currentPwmL, float currentPwmR, float distance, bool isMoving);
 
-#endif // OLED_H
+#endif
