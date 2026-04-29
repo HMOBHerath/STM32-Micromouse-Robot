@@ -10,8 +10,8 @@
 #define MOTOR_L_PWM    PA6
 
 // Right Motor
-#define MOTOR_R_IN1    PB12
-#define MOTOR_R_IN2    PB13
+#define MOTOR_R_IN1    PB13
+#define MOTOR_R_IN2    PB12
 #define MOTOR_R_PWM    PB14
 
 // Standby Pin

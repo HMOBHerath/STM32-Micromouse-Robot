@@ -27,6 +27,8 @@ float distanceTraveledInCell = 0.0;
 
 // --- The State Machine Flag ---
 bool isMoving = true; 
+unsigned long stopTime = 0;            // Timestamp when we stopped
+const unsigned long STOP_DURATION = 2000; // Pause for 2 seconds between cells
 
 // --- Timing Variables ---
 unsigned long lastPIDTime = 0;
@@ -94,6 +96,7 @@ void loop() {
         if (distanceTraveledInCell >= CELL_SIZE_MM && isMoving == true) {
             // We hit 180mm! Time to stop.
             isMoving = false;
+            stopTime = currentMillis;  // Record when we stopped
             
             // Stop the motors instantly
             Motors_StopAll();
@@ -103,6 +106,17 @@ void loop() {
             // Reset the PID memory so it doesn't wind up while we are stopped
             PID_Init(&leftPID, Kp, Ki, Kd);
             PID_Init(&rightPID, Kp, Ki, Kd);
+        }
+
+        // --- RESUME AFTER 2-SECOND PAUSE ---
+        if (!isMoving && (currentMillis - stopTime >= STOP_DURATION)) {
+            // Reset distance and start moving again
+            distanceTraveledInCell = 0.0;
+            isMoving = true;
+            
+            // Snap encoder baselines so the first speed reading is clean
+            prevLeftTicks = Encoder_GetLeftTicks();
+            prevRightTicks = Encoder_GetRightTicks();
         }
 
         // --- MOTOR CONTROL ---
