@@ -1,30 +1,58 @@
 #include "oled.h"
+#include "config.h"
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 
-#define SCREEN_WIDTH 128
-#define SCREEN_HEIGHT 64
-
 // Create the OLED object
-Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
 void OLED_Init() {
   // ======================================================
   // STM32 Blackpill I2C1 Setup
   // ======================================================
-  Wire.setSDA(PB7);
-  Wire.setSCL(PB6);
+  Wire.setSDA(OLED_SDA);
+  Wire.setSCL(OLED_SCL);
   Wire.begin();
   Wire.setClock(400000); // 400kHz fast mode
   delay(100);
 
-  // Initialize the OLED at address 0x3C
-  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+  // Initialize the OLED at the configured I2C address
+  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
     Serial.println("OLED allocation failed");
     while (1); // Stop if OLED not found
   }
-    display.clearDisplay();
+
+  display.clearDisplay();
+  display.display();
+}
+
+void OLED_PrintStateTelemetry(const char* title, float progress, float target, float speedL, float speedR) {
+  const int lineHeight = 12;
+  int yPos = 0;
+
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+
+  display.setCursor(0, yPos);
+  display.print(title);
+
+  yPos += lineHeight;
+  display.setCursor(0, yPos);
+  display.print("Prog: ");
+  display.print(progress, 0);
+  display.print("/");
+  display.print(target, 0);
+
+  yPos += lineHeight;
+  display.setCursor(0, yPos);
+  display.print("L: ");
+  display.print(speedL, 0);
+  display.print(" R: ");
+  display.print(speedR, 0);
+
+  display.display();
 }
 
 void OLED_PrintPIDTelemetry(float Kp, float Kd, float targetSpeed, float speedL, float speedR, float pwmL, float pwmR, float distance, bool isMoving) {

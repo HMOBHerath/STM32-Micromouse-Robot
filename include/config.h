@@ -33,6 +33,9 @@
 #define OLED_SDA       PB7
 #define OLED_SCL       PB6
 
+// --- Robot Geometry ---
+#define WHEEL_BASE_MM 80.0f   // Distance between left and right wheels (mm)
+
 // --- Encoder Resolution (ticks per revolution) ---
 // These might be different for each motor due to gear ratios
 #define TICKS_PER_REV_LEFT   357   // Left motor encoder ticks per revolution
