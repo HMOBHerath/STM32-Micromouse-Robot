@@ -27,78 +27,31 @@ void OLED_Init() {
   display.display();
 }
 
-void OLED_PrintStateTelemetry(const char* title, float progress, float target, float speedL, float speedR) {
-  const int lineHeight = 12;
-  int yPos = 0;
-
+// ======================================================
+// PRINT ONLY TOF DATA
+// ======================================================
+void OLED_PrintToFTelemetry(uint16_t front, uint16_t left, uint16_t right) {
   display.clearDisplay();
+  display.setCursor(0, 0);
   display.setTextSize(1);
-  display.setTextColor(WHITE);
+  display.setTextColor(SSD1306_WHITE);
+  
+  display.println("--- SENSOR DATA ---");
+  
+  // Front Sensor
+  display.print("FRONT: ");
+  if(front > 8000) display.println("OUT OF RANGE");
+  else { display.print(front); display.println(" mm"); }
 
-  display.setCursor(0, yPos);
-  display.print(title);
+  // Left Sensor
+  display.print("LEFT : ");
+  if(left > 8000) display.println("OUT OF RANGE");
+  else { display.print(left); display.println(" mm"); }
 
-  yPos += lineHeight;
-  display.setCursor(0, yPos);
-  display.print("Prog: ");
-  display.print(progress, 0);
-  display.print("/");
-  display.print(target, 0);
+  // Right Sensor
+  display.print("RIGHT: ");
+  if(right > 8000) display.println("OUT OF RANGE");
+  else { display.print(right); display.println(" mm"); }
 
-  yPos += lineHeight;
-  display.setCursor(0, yPos);
-  display.print("L: ");
-  display.print(speedL, 0);
-  display.print(" R: ");
-  display.print(speedR, 0);
-
-  display.display();
-}
-
-void OLED_PrintPIDTelemetry(float Kp, float Kd, float targetSpeed, float speedL, float speedR, float pwmL, float pwmR, float distance, bool isMoving) {
- // Define our custom line height
-  // Size 1 text is 8px tall. Let's add a 4px gap, making the total jump 12px.
-  int lineHeight = 12; 
-  int yPos = 0; // Start at the very top (Y=0)
-
-  // --- Line 1 ---
-  display.setCursor(0, yPos); 
-  display.print("Tg:"); display.print(targetSpeed, 0);
-  display.print(" P:"); display.print(Kp, 1);
-  display.print(" D:"); display.print(Kd, 1);
-  // Notice we use print() at the end, NOT println()
-
-  // --- Line 2 ---
-  yPos += lineHeight; // Move down by 12 pixels
-  display.setCursor(0, yPos); 
-  display.print("Spd L:"); display.print(speedL, 0);
-  display.print("  R:"); display.print(speedR, 0);
-
-  // --- Line 3 ---
-  yPos += lineHeight; // Move down by 12 pixels
-  display.setCursor(0, yPos);
-  display.print("Pwm L:"); display.print(pwmL, 0);
-  display.print("  R:"); display.print(pwmR, 0);
-
-  // --- Line 4 ---
-  yPos += lineHeight; // Move down by 12 pixels
-  display.setCursor(0, yPos);
-  display.print("Dist: "); 
-  display.print(distance, 1); 
-  display.print(" mm");
-
-  // --- Line 5 ---
-  yPos += lineHeight; // Move down by 12 pixels
-  display.setCursor(0, yPos);
-  display.print("State: ");
-  if (isMoving) {
-    display.setTextColor(BLACK, WHITE); 
-    display.print("MOVING");
-    display.setTextColor(WHITE); 
-  } else {
-    display.print("STOPPED");
-  }
-
-  // Push all the drawing to the screen
   display.display();
 }

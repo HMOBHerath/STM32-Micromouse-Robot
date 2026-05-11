@@ -22,7 +22,7 @@
 #define ENC_L_A        PA0
 #define ENC_L_B        PA1
 #define ENC_R_A        PB4
-#define ENC_R_B        PB3
+#define ENC_R_B        PB5
 
 // --- OLED Pins (I2C) ---
 // Defining display properties.
@@ -41,5 +41,18 @@
 #define TICKS_PER_REV_LEFT   357   // Left motor encoder ticks per revolution
 #define TICKS_PER_REV_RIGHT  355   // Right motor encoder ticks per revolution
 // UPDATE THESE VALUES if your encoders have different resolutions!
+
+#define TOF_SDA_PIN  PB3// Change to your actual secondary SDA pin
+#define TOF_SCL_PIN  PB10 // Change to your actual secondary SCL pin
+
+// --- ToF XSHUT Pins ---
+#define XSHUT_FRONT PA3
+#define XSHUT_LEFT  PB9
+#define XSHUT_RIGHT PA2
+
+// --- New ToF Addresses ---
+#define TOF_ADDR_FRONT 0x30
+#define TOF_ADDR_LEFT  0x31
+#define TOF_ADDR_RIGHT 0x32
 
 #endif // CONFIG_H
