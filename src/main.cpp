@@ -5,6 +5,7 @@
 #include "pid.h"
 #include "oled.h"
 #include "tof.h"
+#include "wall_pid.h" 
 
 PID_Controller leftPID;
 PID_Controller rightPID;
@@ -17,41 +18,35 @@ float Ki = 0.0;
 float Kd = 0.1;
 float targetSpeed = 30.0;      
 
+float wall_Kp = 0.8; // Wall follow Proportional
+float wall_Kd = 0.2; // Wall follow Derivative
+
 // ==========================================
 // 📍 ODOMETRY & MAZE CONSTANTS
 // ==========================================
 const float WHEEL_CIRC_MM = 150.0;
-const float CELL_SIZE_MM = 180.0;   // One cell = 180mm
+const float CELL_SIZE_MM = 180.0;   
 
-// ==========================================
-// 🔄 STATE MACHINE
-// ==========================================
 enum RobotState {
-    STATE_MOVING_FORWARD, // Driving 18cm
-    STATE_READING_SENSORS,// Stopped, reading ToF, updating OLED
-    STATE_PAUSING         // Waiting before the next move
+    STATE_MOVING_FORWARD, 
+    STATE_READING_SENSORS,
+    STATE_PAUSING         
 };
 
 RobotState currentState = STATE_MOVING_FORWARD;
 
-// --- Odometry ---
+// --- Tracking Variables ---
 float distanceTraveledInCell = 0.0;
-
-// --- Timing ---
 unsigned long lastPIDTime = 0;
 unsigned long stateChangeTime = 0;
 const int PID_INTERVAL = 30;
-const unsigned long PAUSE_DURATION = 2000; // 2-second pause to read screen
+const unsigned long PAUSE_DURATION = 2000; 
 
-// --- Encoder & Motor State ---
 int32_t prevLeftTicks = 0;
 int32_t prevRightTicks = 0;
-float speedL = 0;
-float speedR = 0;
-float currentPwmL = 0;
-float currentPwmR = 0;
+float speedL = 0, speedR = 0;
+float currentPwmL = 0, currentPwmR = 0;
 
-// --- Sensor Data ---
 ToFSensorData tofData;
 
 // ==========================================
@@ -65,6 +60,7 @@ void resetMotorState() {
     speedR = 0;
     PID_Init(&leftPID, Kp, Ki, Kd);
     PID_Init(&rightPID, Kp, Ki, Kd);
+    WallPID_Init(wall_Kp, wall_Kd); // Reset Wall PID memory
     prevLeftTicks = Encoder_GetLeftTicks();
     prevRightTicks = Encoder_GetRightTicks();
     distanceTraveledInCell = 0.0;
@@ -76,26 +72,16 @@ void resetMotorState() {
 void setup() {
     delay(500);
     
-    // NOTE: Removed Wire.begin() from here! 
-    // OLED_Init() handles the primary I2C bus setup, 
-    // and ToF_Init() handles the secondary I2C bus setup.
-
     Motors_Init();
     Encoders_Init();
-    
-    // 1. Initialize OLED first (Primary I2C)
     OLED_Init();
-    
-    // 2. Initialize Sensors (Secondary I2C)
     ToF_Init();
 
     PID_Init(&leftPID, Kp, Ki, Kd);
     PID_Init(&rightPID, Kp, Ki, Kd);
+    WallPID_Init(wall_Kp, wall_Kd);
 
-    // Initial OLED message before starting
     OLED_PrintToFTelemetry(0, 0, 0); 
-
-    // 3-second delay to place the mouse on the floor
     delay(3000);
 
     resetMotorState();
@@ -108,13 +94,10 @@ void setup() {
 void loop() {
     unsigned long currentMillis = millis();
 
-    // =============================================
-    // PID & MOVEMENT LOOP
-    // =============================================
     if (currentMillis - lastPIDTime >= PID_INTERVAL) {
         lastPIDTime = currentMillis;
 
-        // Read Encoders
+        // 1. Update Encoders
         int32_t currentLeftTicks = Encoder_GetLeftTicks();
         int32_t currentRightTicks = Encoder_GetRightTicks();
 
@@ -125,76 +108,67 @@ void loop() {
         prevRightTicks = currentRightTicks;
 
         if (currentState == STATE_MOVING_FORWARD) {
+            // 2. Odometry Math
             float mmMovedLeft = (speedL / TICKS_PER_REV_LEFT) * WHEEL_CIRC_MM;
             float mmMovedRight = (speedR / TICKS_PER_REV_RIGHT) * WHEEL_CIRC_MM;
             float mmMoved = (mmMovedLeft + mmMovedRight) / 2.0;
-            distanceTraveledInCell += mmMoved;
+            
+            // Absolute value ensures distance strictly increases
+            distanceTraveledInCell += abs(mmMoved);
 
             if (distanceTraveledInCell >= CELL_SIZE_MM) {
-                // We reached 18cm. Stop and switch to reading state.
                 resetMotorState();
                 currentState = STATE_READING_SENSORS;
             } else {
-                // Keep moving and applying PID
+                // 3. Read Sensors On-The-Fly for Wall PID
+                ToF_ReadDistances(tofData);
+                
+                // SENSORS POINT STRAIGHT: Raw data IS the true lateral distance
+                float lateralLeft = tofData.leftMM;
+                float lateralRight = tofData.rightMM;
+                
+                // 4. Calculate Base Speed PID
                 float pidOutL = PID_Calculate(&leftPID, targetSpeed, speedL);
                 float pidOutR = PID_Calculate(&rightPID, targetSpeed, speedR);
 
+                // Update the persistent base speed (Do NOT add steering here)
                 currentPwmL += pidOutL;
                 currentPwmR += pidOutR;
 
-                // Straight-line correction
+                // 5. Apply Encoder Straight-Line Correction
                 float straightKp = 0.5;
-                float correction = straightKp * (speedL - speedR);
-                currentPwmL -= correction;
-                currentPwmR += correction;
+                float encoderCorrection = straightKp * (speedL - speedR);
+                
+                // 6. Apply Wall Distance Correction 
+                float wallCorrection = WallPID_Calculate(lateralLeft, lateralRight);
 
-                currentPwmL = constrain(currentPwmL, -255, 255);
-                currentPwmR = constrain(currentPwmR, -255, 255);
+                // FIXED: Create temporary variables for the final output
+                // so the steering correction does not accumulate infinitely!
+                float finalPwmL = currentPwmL - (encoderCorrection + wallCorrection);
+                float finalPwmR = currentPwmR + (encoderCorrection + wallCorrection);
 
-                Motor_SetLeftSpeed((int16_t)currentPwmL);
-                Motor_SetRightSpeed((int16_t)currentPwmR);
+                finalPwmL = constrain(finalPwmL, -255, 255);
+                finalPwmR = constrain(finalPwmR, -255, 255);
+
+                Motor_SetLeftSpeed((int16_t)finalPwmL);
+                Motor_SetRightSpeed((int16_t)finalPwmR);
             }
         }
     }
 
-    // =============================================
-    // STATE: READING SENSORS
-    // =============================================
     if (currentState == STATE_READING_SENSORS) {
+        // Just take one solid average to print to OLED when stopped
+        ToF_ReadDistances(tofData);
         
-        uint32_t sumFront = 0, sumLeft = 0, sumRight = 0;
-        const int NUM_SAMPLES = 5; // Take 5 quick readings
-
-        for (int i = 0; i < NUM_SAMPLES; i++) {
-            ToF_ReadDistances(tofData);
-            
-            // Ignore completely out-of-bounds spikes
-            if (tofData.frontMM < 8000) sumFront += tofData.frontMM;
-            if (tofData.leftMM < 8000) sumLeft += tofData.leftMM;
-            if (tofData.rightMM < 8000) sumRight += tofData.rightMM;
-            
-            delay(10); // Tiny delay between samples to allow sensor to pulse
-        }
-
-        // Get the standard average
-        uint16_t avgFront = sumFront / NUM_SAMPLES;
-        uint16_t avgLeft = sumLeft / NUM_SAMPLES;
-        uint16_t avgRight = sumRight / NUM_SAMPLES;
+        // Pass the RAW distances to the OLED as requested
+        OLED_PrintToFTelemetry(tofData.frontMM, tofData.leftMM, tofData.rightMM);
         
-        // Print strictly to OLED
-        OLED_PrintToFTelemetry(avgFront, avgLeft, avgRight);
-        
-        // Move to Pause state
         currentState = STATE_PAUSING;
         stateChangeTime = millis();
     }
 
-    // =============================================
-    // STATE: PAUSING
-    // =============================================
     if (currentState == STATE_PAUSING) {
         if (millis() - stateChangeTime >= PAUSE_DURATION) {
-            // Pause is over, restart the forward movement
             resetMotorState();
             currentState = STATE_MOVING_FORWARD;
         }
