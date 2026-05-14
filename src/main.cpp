@@ -18,7 +18,7 @@ float Ki = 0.0;
 float Kd = 0.1;
 float targetSpeed = 30.0;      
 
-float wall_Kp = 0.8; // Wall follow Proportional
+float wall_Kp = 2.0; // Wall follow Proportional
 float wall_Kd = 0.2; // Wall follow Derivative
 
 // ==========================================
@@ -124,8 +124,9 @@ void loop() {
                 ToF_ReadDistances(tofData);
                 
                 // SENSORS POINT STRAIGHT: Raw data IS the true lateral distance
-                float lateralLeft = tofData.leftMM;
-                float lateralRight = tofData.rightMM;
+                // Apply 25mm offset correction for left side only
+                float lateralLeft = tofData.rightMM + 25.0;
+                float lateralRight = tofData.leftMM;
                 
                 // 4. Calculate Base Speed PID
                 float pidOutL = PID_Calculate(&leftPID, targetSpeed, speedL);

@@ -21,7 +21,7 @@ float WallPID_Calculate(float lateralLeftMM, float lateralRightMM) {
 
     if (hasLeftWall && hasRightWall) {
         // FIXED: Divide by 2.0 to match the scale of the single-wall calculations
-        error = ((lateralLeftMM + 6.0) - lateralRightMM) / 2.0; 
+        error = (lateralLeftMM - lateralRightMM) / 2.0; 
     } else if (hasLeftWall) {
         error = lateralLeftMM - TARGET_WALL_DIST;
     } else if (hasRightWall) {

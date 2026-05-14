@@ -50,10 +50,10 @@ void OLED_PrintToFTelemetry(uint16_t front, uint16_t left, uint16_t right) {
   // --- LEFT SENSOR (45 Degrees) ---
   display.print("L: ");
   if(left > 8000) display.print("OUT ");
-  else { display.print(left); display.print("mm "); }
+  else { display.print(left+25); display.print("mm "); }
   
-  // Apply 0.707 trig math to determine if the raw reading counts as a wall
-  if((left * 0.707) < WALL_THRESHOLD) display.println("[WALL]"); 
+  // Raw reading - no trig correction needed
+  if((left+25.0) < WALL_THRESHOLD) display.println("[WALL]"); 
   else display.println("[OPEN]");
 
   // --- RIGHT SENSOR (45 Degrees) ---
@@ -61,8 +61,8 @@ void OLED_PrintToFTelemetry(uint16_t front, uint16_t left, uint16_t right) {
   if(right > 8000) display.print("OUT ");
   else { display.print(right); display.print("mm "); }
   
-  // Apply 0.707 trig math to determine if the raw reading counts as a wall
-  if((right * 0.707) < WALL_THRESHOLD) display.println("[WALL]"); 
+  // Raw reading - no trig correction needed
+  if(right < WALL_THRESHOLD) display.println("[WALL]"); 
   else display.println("[OPEN]");
 
   display.display();
