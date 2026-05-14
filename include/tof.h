@@ -7,6 +7,9 @@
 #include "config.h"
 
 // Struct to hold sensor readings
+// Front: Points forward
+// Left: Points perpendicular to left side
+// Right: Points perpendicular to right side
 struct ToFSensorData {
     uint16_t frontMM;
     uint16_t leftMM;

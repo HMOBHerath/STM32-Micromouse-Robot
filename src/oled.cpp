@@ -47,23 +47,54 @@ void OLED_PrintToFTelemetry(uint16_t front, uint16_t left, uint16_t right) {
   if(front < WALL_THRESHOLD) display.println("[WALL]"); 
   else display.println("[OPEN]");
 
-  // --- LEFT SENSOR (45 Degrees) ---
+  // --- LEFT SENSOR (Perpendicular) ---
   display.print("L: ");
   if(left > 8000) display.print("OUT ");
   else { display.print(left+25); display.print("mm "); }
   
-  // Raw reading - no trig correction needed
+  // Raw perpendicular reading - no angle correction
   if((left+25.0) < WALL_THRESHOLD) display.println("[WALL]"); 
   else display.println("[OPEN]");
 
-  // --- RIGHT SENSOR (45 Degrees) ---
+  // --- RIGHT SENSOR (Perpendicular) ---
   display.print("R: ");
   if(right > 8000) display.print("OUT ");
   else { display.print(right); display.print("mm "); }
   
-  // Raw reading - no trig correction needed
+  // Raw perpendicular reading - no angle correction
   if(right < WALL_THRESHOLD) display.println("[WALL]"); 
   else display.println("[OPEN]");
 
+  display.display();
+}
+
+// ==========================================
+// 🗺️ DISPLAY MAZE ON OLED
+// ==========================================
+void OLED_DisplayMaze(uint8_t robotX, uint8_t robotY) {
+  extern uint8_t walls[5][5];        // From floodfill.cpp
+  
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  
+  // Display simplified 5x5 grid
+  for (int y = 4; y >= 0; y--) {
+    for (int x = 0; x < 5; x++) {
+      if (x == robotX && y == robotY) {
+        display.print("R");  // Robot position
+      } else if (x == 2 && y == 2) {
+        display.print("T");  // Target position
+      } else if (walls[x][y] != 0) {
+        display.print("|");  // Cell with walls
+      } else {
+        display.print(".");  // Empty cell (no walls)
+      }
+      display.print(" ");
+    }
+    display.println();
+  }
+  
   display.display();
 }
