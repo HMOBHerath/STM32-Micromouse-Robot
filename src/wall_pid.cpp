@@ -5,7 +5,7 @@ static float internal_Kp = 0.0;
 static float internal_Kd = 0.0;
 static float prevWallError = 0.0;
 
-const float TARGET_WALL_DIST = 35.0; 
+const float TARGET_WALL_DIST = 55.0; 
 const float WALL_THRESHOLD = 70.0; 
 
 void WallPID_Init(float kp, float kd) {

@@ -17,33 +17,48 @@ PID_Controller rightPID;
 float Kp = 1.0;
 float Ki = 0.0;
 float Kd = 0.1;
-float targetSpeed = 30.0;      
+float targetSpeed = 60.0;      
 
-float wall_Kp = 0.8; // Wall follow Proportional
+float wall_Kp = 1.0; // Wall follow Proportional
 float wall_Kd = 0.2; // Wall follow Derivative
 
 // ==========================================
 // 📍 ODOMETRY & MAZE CONSTANTS
 // ==========================================
 const float WHEEL_CIRC_MM = 150.0;
-const float CELL_SIZE_MM = 180.0;   
+const float CELL_SIZE_MM = 180.0;
+
+// ==========================================
+// 🗺️ FLOOD FILL & POSITION TRACKING
+// ==========================================
+uint8_t robotX = 0;  // Robot's current X position in maze
+uint8_t robotY = 0;  // Robot's current Y position in maze
+uint8_t robotHeading = DIR_NORTH;  // Robot's facing direction
+
+// ==========================================
+// 🧭 WALL DETECTION & NAVIGATION
+// ==========================================
+const uint16_t WALL_DETECT_THRESHOLD = 50;  // mm - distance to detect front wall
+const float TURN_SPEED = 60.0;              // PWM speed for turning
+// Distance each wheel travels during 90° turn: (π × WHEEL_BASE) / 4
+const float TURN_DISTANCE_MM = (3.14159f * WHEEL_BASE_MM) / 4.0f;
+const float TURN_TICKS_NEEDED = (TURN_DISTANCE_MM / WHEEL_CIRC_MM) * TICKS_PER_REV_LEFT;   
 
 enum RobotState {
     STATE_MOVING_FORWARD, 
-    STATE_WALL_DETECTED,
-    STATE_ROTATING,
     STATE_READING_SENSORS,
-    STATE_PAUSING         
+    STATE_TURNING_LEFT,      // State for turning left 90 degrees
+    STATE_TURNING_RIGHT,     // State for turning right 90 degrees
+    STATE_REACHED_GOAL       // Robot has reached the target cell — stop!
 };
 
-RobotState currentState = STATE_MOVING_FORWARD;
+RobotState currentState = STATE_READING_SENSORS;  // FIX: Start by reading sensors, not moving
 
 // --- Tracking Variables ---
 float distanceTraveledInCell = 0.0;
 unsigned long lastPIDTime = 0;
 unsigned long stateChangeTime = 0;
-const int PID_INTERVAL = 30;
-const unsigned long PAUSE_DURATION = 2000; 
+const int PID_INTERVAL = 30; 
 
 int32_t prevLeftTicks = 0;
 int32_t prevRightTicks = 0;
@@ -53,93 +68,10 @@ float currentPwmL = 0, currentPwmR = 0;
 ToFSensorData tofData;
 
 // ==========================================
-// 🗺️ FLOODFILL MAZE TRACKING
+// 🔄 TURNING VARIABLES
 // ==========================================
-uint8_t robotX = 0;           // Current X position (0 to MAZE_SIZE-1)
-uint8_t robotY = 0;           // Current Y position (0 to MAZE_SIZE-1)
-uint8_t robotHeading = 0;     // 0=North, 1=East, 2=South, 3=West
-bool targetReached = false;
-uint8_t nextMoveX = 0;
-uint8_t nextMoveY = 0;
-
-// ==========================================
-// 🔄 ROTATION & WALL AVOIDANCE TRACKING
-// ==========================================
-const float WALL_FRONT_THRESHOLD = 70.0;  // Stop if wall < 70mm in front
-unsigned long rotationStartTime = 0;
-const unsigned long ROTATION_TIMEOUT = 3000; // Max rotation time
-uint8_t wallAvoidanceDirection = 0; // Direction to move after rotation
-
-// ==========================================
-// 🧭 HELPER: Detect walls and update floodfill
-// ==========================================
-void updateMazeWithSensors() {
-    // Thresholds for wall detection
-    const float WALL_DETECT_THRESHOLD = 100.0;
-    
-    bool wallFront = (tofData.frontMM < WALL_DETECT_THRESHOLD) && (tofData.frontMM < 8000);
-    bool wallLeft = (tofData.leftMM + 25.0 < WALL_DETECT_THRESHOLD) && (tofData.leftMM < 8000);
-    bool wallRight = (tofData.rightMM < WALL_DETECT_THRESHOLD) && (tofData.rightMM < 8000);
-    
-    // Update the maze with detected walls
-    FloodFill_UpdateWalls(robotX, robotY, robotHeading, wallFront, wallLeft, wallRight);
-    
-    // Recalculate distances from this cell to target
-    FloodFill_CalculateDistances();
-}
-
-// ==========================================
-// 🧭 HELPER: Determine next move direction
-// ==========================================
-void determineNextMove() {
-    extern uint8_t distances[MAZE_SIZE][MAZE_SIZE];  // Defined in floodfill.cpp
-    extern uint8_t walls[MAZE_SIZE][MAZE_SIZE];      // Defined in floodfill.cpp
-    
-    uint8_t minDist = 255;
-    nextMoveX = robotX;
-    nextMoveY = robotY;
-    uint8_t nextHeading = robotHeading;
-    
-    // Check all 4 directions and find the one with minimum distance to target
-    // North
-    if (!(walls[robotX][robotY] & WALL_NORTH) && robotY < MAZE_SIZE - 1) {
-        if (distances[robotX][robotY + 1] < minDist) {
-            minDist = distances[robotX][robotY + 1];
-            nextMoveX = robotX;
-            nextMoveY = robotY + 1;
-            nextHeading = DIR_NORTH;
-        }
-    }
-    // East
-    if (!(walls[robotX][robotY] & WALL_EAST) && robotX < MAZE_SIZE - 1) {
-        if (distances[robotX + 1][robotY] < minDist) {
-            minDist = distances[robotX + 1][robotY];
-            nextMoveX = robotX + 1;
-            nextMoveY = robotY;
-            nextHeading = DIR_EAST;
-        }
-    }
-    // South
-    if (!(walls[robotX][robotY] & WALL_SOUTH) && robotY > 0) {
-        if (distances[robotX][robotY - 1] < minDist) {
-            minDist = distances[robotX][robotY - 1];
-            nextMoveX = robotX;
-            nextMoveY = robotY - 1;
-            nextHeading = DIR_SOUTH;
-        }
-    }
-    // West
-    if (!(walls[robotX][robotY] & WALL_WEST) && robotX > 0) {
-        if (distances[robotX - 1][robotY] < minDist) {
-            minDist = distances[robotX - 1][robotY];
-            nextMoveX = robotX - 1;
-            nextMoveY = robotY;
-            nextHeading = DIR_WEST;
-        }
-    }
-    
-    robotHeading = nextHeading;
-}
+int32_t turnStartLeftTicks = 0;
+int32_t turnStartRightTicks = 0;
 
 // ==========================================
 // 🔧 HELPER: Reset PID & motor state
@@ -153,9 +85,84 @@ void resetMotorState() {
     PID_Init(&leftPID, Kp, Ki, Kd);
     PID_Init(&rightPID, Kp, Ki, Kd);
     WallPID_Init(wall_Kp, wall_Kd); // Reset Wall PID memory
-    prevLeftTicks = Encoder_GetLeftTicks();
-    prevRightTicks = Encoder_GetRightTicks();
+    Encoders_Reset();  // Reset encoder counters to prevent accumulation
+    prevLeftTicks = 0;
+    prevRightTicks = 0;
     distanceTraveledInCell = 0.0;
+}
+
+// ==========================================
+// 🗺️ HELPER: Update Flood Fill Map
+// ==========================================
+void updateFloodFillMap(const ToFSensorData &data) {
+    bool wallFront = (data.frontMM < WALL_DETECT_THRESHOLD);
+    bool wallLeft = (data.leftMM < 100);
+    bool wallRight = (data.rightMM < 100);
+    
+    // Update walls in the flood fill map
+    FloodFill_UpdateWalls(robotX, robotY, robotHeading, wallFront, wallLeft, wallRight);
+    // Recalculate distances based on new wall information
+    FloodFill_CalculateDistances();
+}
+
+// ==========================================
+// 🧭 HELPER: Navigation Decision Logic (Flood Fill Based)
+// ==========================================
+void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
+    // Determine which direction nextCell is relative to current position
+    uint8_t targetHeading = DIR_NORTH;  // Default
+    
+    if (nextX == robotX && nextY > robotY) {
+        // Target is NORTH
+        targetHeading = DIR_NORTH;
+    } 
+    else if (nextX > robotX && nextY == robotY) {
+        // Target is EAST
+        targetHeading = DIR_EAST;
+    } 
+    else if (nextX == robotX && nextY < robotY) {
+        // Target is SOUTH
+        targetHeading = DIR_SOUTH;
+    } 
+    else if (nextX < robotX && nextY == robotY) {
+        // Target is WEST
+        targetHeading = DIR_WEST;
+    }
+    
+    // Calculate turns needed to face target heading
+    uint8_t headingDiff = (targetHeading - robotHeading + 4) % 4;
+    
+    if (headingDiff == 0) {
+        // Already facing target - move forward
+        resetMotorState();
+        currentState = STATE_MOVING_FORWARD;
+    }
+    else if (headingDiff == 1) {
+        // Need to turn RIGHT 90°
+        resetMotorState();
+        delay(200);  // Let robot settle before turning
+        currentState = STATE_TURNING_RIGHT;
+        turnStartLeftTicks = Encoder_GetLeftTicks();
+        turnStartRightTicks = Encoder_GetRightTicks();
+    }
+    else if (headingDiff == 3) {
+        // Need to turn LEFT 90°
+        resetMotorState();
+        delay(200);  // Let robot settle before turning
+        currentState = STATE_TURNING_LEFT;
+        turnStartLeftTicks = Encoder_GetLeftTicks();
+        turnStartRightTicks = Encoder_GetRightTicks();
+    }
+    else if (headingDiff == 2) {
+        // Need to U-turn (180°) — do a right turn first;
+        // after it completes, STATE_READING_SENSORS will re-evaluate
+        // and trigger another right turn to complete the 180°
+        resetMotorState();
+        delay(200);  // Let robot settle before turning
+        currentState = STATE_TURNING_RIGHT;
+        turnStartLeftTicks = Encoder_GetLeftTicks();
+        turnStartRightTicks = Encoder_GetRightTicks();
+    }
 }
 
 // ==========================================
@@ -173,18 +180,19 @@ void setup() {
     PID_Init(&rightPID, Kp, Ki, Kd);
     WallPID_Init(wall_Kp, wall_Kd);
     
-    // Initialize maze and floodfill algorithm
+    // Initialize Flood Fill Algorithm
     FloodFill_Init();
-    robotX = 0;
+    robotX = 0;  // Starting position
     robotY = 0;
-    robotHeading = DIR_NORTH;
-    determineNextMove();
+    robotHeading = DIR_NORTH;  // Facing north
 
-    OLED_PrintToFTelemetry(0, 0, 0); 
+    // NOTE: We do NOT scan walls here — sensors need time to stabilize.
+    // The first real wall scan happens in STATE_READING_SENSORS after this delay.
     delay(3000);
 
     resetMotorState();
-    currentState = STATE_MOVING_FORWARD;
+    // Start in STATE_READING_SENSORS so the robot makes its first navigation decision
+    currentState = STATE_READING_SENSORS;
 }
 
 // ==========================================
@@ -200,46 +208,85 @@ void loop() {
         int32_t currentLeftTicks = Encoder_GetLeftTicks();
         int32_t currentRightTicks = Encoder_GetRightTicks();
 
-        speedL = currentLeftTicks - prevLeftTicks;
-        speedR = currentRightTicks - prevRightTicks;
+        // Calculate raw differences
+        int32_t deltaLeft = currentLeftTicks - prevLeftTicks;
+        int32_t deltaRight = currentRightTicks - prevRightTicks;
+
+        // FIXED: Handle Encoder Wrap-Around. 
+        // If the library resets at 1 revolution, this smooths the massive spike back into a normal speed step.
+        if (deltaLeft < -(TICKS_PER_REV_LEFT / 2)) deltaLeft += TICKS_PER_REV_LEFT;
+        else if (deltaLeft > (TICKS_PER_REV_LEFT / 2)) deltaLeft -= TICKS_PER_REV_LEFT;
+
+        if (deltaRight < -(TICKS_PER_REV_RIGHT / 2)) deltaRight += TICKS_PER_REV_RIGHT;
+        else if (deltaRight > (TICKS_PER_REV_RIGHT / 2)) deltaRight -= TICKS_PER_REV_RIGHT;
+
+        speedL = deltaLeft;
+        speedR = deltaRight;
 
         prevLeftTicks = currentLeftTicks;
         prevRightTicks = currentRightTicks;
 
         if (currentState == STATE_MOVING_FORWARD) {
             // 2. Odometry Math
-            float mmMovedLeft = (speedL / TICKS_PER_REV_LEFT) * WHEEL_CIRC_MM;
-            float mmMovedRight = (speedR / TICKS_PER_REV_RIGHT) * WHEEL_CIRC_MM;
+            float mmMovedLeft = ((float)speedL / TICKS_PER_REV_LEFT) * WHEEL_CIRC_MM;
+            float mmMovedRight = ((float)speedR / TICKS_PER_REV_RIGHT) * WHEEL_CIRC_MM;
             float mmMoved = (mmMovedLeft + mmMovedRight) / 2.0;
             
-            // Absolute value ensures distance strictly increases
-            distanceTraveledInCell += abs(mmMoved);
+            // FIXED: Removed abs(). 
+            // If the PID causes the wheels to vibrate backward slightly, abs() will falsely add that 
+            // as forward progress, causing the robot to think it reached 180mm way too early.
+            distanceTraveledInCell += mmMoved;
 
-            // 3. Read Sensors for wall detection and wall PID
-            ToF_ReadDistances(tofData);
-            
-            // Check for wall in front
-            if (tofData.frontMM < WALL_FRONT_THRESHOLD && tofData.frontMM < 8000) {
-                // Wall detected! Stop and enter wall avoidance
-                Motors_StopAll();
-                currentState = STATE_WALL_DETECTED;
-            }
-            else if (distanceTraveledInCell >= CELL_SIZE_MM) {
+            if (distanceTraveledInCell >= CELL_SIZE_MM) {
+                // Update robot position based on heading
+                if (robotHeading == DIR_NORTH && robotY < MAZE_SIZE - 1) robotY++;
+                else if (robotHeading == DIR_EAST && robotX < MAZE_SIZE - 1) robotX++;
+                else if (robotHeading == DIR_SOUTH && robotY > 0) robotY--;
+                else if (robotHeading == DIR_WEST && robotX > 0) robotX--;
+                
                 resetMotorState();
-                currentState = STATE_READING_SENSORS;
+
+                // FIX: Check if we've reached the goal BEFORE doing anything else
+                if (FloodFill_IsGoalReached(robotX, robotY)) {
+                    currentState = STATE_REACHED_GOAL;
+                } else {
+                    currentState = STATE_READING_SENSORS;
+                }
             } else {
-                // Sensors are perpendicular (90 degrees): Left and Right point at right angles
-                // Apply 25mm offset correction for left side only
-                float lateralRight = tofData.rightMM ;
-                float lateralLeft = tofData.leftMM+25;
+                // 3. Read Sensors On-The-Fly for Wall PID
+                ToF_ReadDistances(tofData);
+                
+                // EMERGENCY STOP: If front wall detected, stop immediately!
+                if (tofData.frontMM < WALL_DETECT_THRESHOLD) {
+                    // Update position — we've entered this cell even if not full 180mm
+                    if (robotHeading == DIR_NORTH && robotY < MAZE_SIZE - 1) robotY++;
+                    else if (robotHeading == DIR_EAST && robotX < MAZE_SIZE - 1) robotX++;
+                    else if (robotHeading == DIR_SOUTH && robotY > 0) robotY--;
+                    else if (robotHeading == DIR_WEST && robotX > 0) robotX--;
+                    
+                    resetMotorState();
+                    
+                    if (FloodFill_IsGoalReached(robotX, robotY)) {
+                        currentState = STATE_REACHED_GOAL;
+                    } else {
+                        currentState = STATE_READING_SENSORS;
+                    }
+                    return;  // Skip the rest of this PID cycle
+                }
+                
+                float lateralRight = tofData.rightMM;
+                float lateralLeft = tofData.leftMM;
                 
                 // 4. Calculate Base Speed PID
                 float pidOutL = PID_Calculate(&leftPID, targetSpeed, speedL);
                 float pidOutR = PID_Calculate(&rightPID, targetSpeed, speedR);
 
-                // Update the persistent base speed (Do NOT add steering here)
                 currentPwmL += pidOutL;
                 currentPwmR += pidOutR;
+
+                // FIXED: Prevent Integral Windup on the base speeds
+                currentPwmL = constrain(currentPwmL, -255, 255);
+                currentPwmR = constrain(currentPwmR, -255, 255);
 
                 // 5. Apply Encoder Straight-Line Correction
                 float straightKp = 0.5;
@@ -248,8 +295,6 @@ void loop() {
                 // 6. Apply Wall Distance Correction 
                 float wallCorrection = WallPID_Calculate(lateralLeft, lateralRight);
 
-                // FIXED: Create temporary variables for the final output
-                // so the steering correction does not accumulate infinitely!
                 float finalPwmL = currentPwmL - (encoderCorrection + wallCorrection);
                 float finalPwmR = currentPwmR + (encoderCorrection + wallCorrection);
 
@@ -262,99 +307,107 @@ void loop() {
         }
     }
 
-    if (currentState == STATE_WALL_DETECTED) {
-        // Check left and right sensors to find open path
-        ToF_ReadDistances(tofData);
-        
-        bool wallLeft = (tofData.leftMM + 25.0 < WALL_FRONT_THRESHOLD) && (tofData.leftMM < 8000);
-        bool wallRight = (tofData.rightMM < WALL_FRONT_THRESHOLD) && (tofData.rightMM < 8000);
-        
-        if (!wallLeft && !wallRight) {
-            // Both sides open - prefer right
-            wallAvoidanceDirection = DIR_EAST;
-        } else if (!wallRight) {
-            // Right side open
-            wallAvoidanceDirection = DIR_EAST;
-        } else if (!wallLeft) {
-            // Left side open
-            wallAvoidanceDirection = DIR_WEST;
-        } else {
-            // All sides blocked - rotate 180 degrees
-            wallAvoidanceDirection = (robotHeading + 2) % 4;
-        }
-        
-        // Start rotation
-        currentState = STATE_ROTATING;
-        rotationStartTime = millis();
-    }
-
-    if (currentState == STATE_ROTATING) {
-        // Rotate towards the open direction
-        unsigned long rotationElapsed = millis() - rotationStartTime;
-        
-        // Simple rotation: turn at a fixed speed until aligned
-        float rotationSpeed = 100.0; // PWM value for rotation
-        
-        if (wallAvoidanceDirection == DIR_EAST) {
-            // Turn right
-            Motor_SetLeftSpeed((int16_t)rotationSpeed);
-            Motor_SetRightSpeed((int16_t)-rotationSpeed);
-        } else if (wallAvoidanceDirection == DIR_WEST) {
-            // Turn left
-            Motor_SetLeftSpeed((int16_t)-rotationSpeed);
-            Motor_SetRightSpeed((int16_t)rotationSpeed);
-        } else if (wallAvoidanceDirection == DIR_NORTH) {
-            // Already facing north
-            currentState = STATE_MOVING_FORWARD;
-            resetMotorState();
-        } else if (wallAvoidanceDirection == DIR_SOUTH) {
-            // Turn around (180 degrees)
-            Motor_SetLeftSpeed((int16_t)rotationSpeed);
-            Motor_SetRightSpeed((int16_t)-rotationSpeed);
-        }
-        
-        // Timeout check or heading match check
-        if (rotationElapsed > ROTATION_TIMEOUT) {
-            Motors_StopAll();
-            robotHeading = wallAvoidanceDirection;
-            currentState = STATE_MOVING_FORWARD;
-            resetMotorState();
-        }
-    }
-
+    // ==========================================
+    // 📡 STATE: READ SENSORS & DECIDE NEXT MOVE
+    // ==========================================
     if (currentState == STATE_READING_SENSORS) {
-        // Just take one solid average to print to OLED when stopped
         ToF_ReadDistances(tofData);
         
-        // Update maze with sensor readings and determine next move
-        updateMazeWithSensors();
-        determineNextMove();
+        // Update Flood Fill Map with wall information
+        updateFloodFillMap(tofData);
         
-        // Check if we reached the target
-        if (robotX == TARGET_X && robotY == TARGET_Y) {
-            targetReached = true;
-            Motors_StopAll();
+        // FIX: Check goal AFTER updating walls (in case we started on the goal)
+        if (FloodFill_IsGoalReached(robotX, robotY)) {
+            resetMotorState();
+            currentState = STATE_REACHED_GOAL;
+            return;
         }
         
-        // Display the maze on OLED
-        OLED_DisplayMaze(robotX, robotY);
+        // Use the centralized FloodFill_GetNextCell instead of inline logic
+        uint8_t nextX = robotX;
+        uint8_t nextY = robotY;
         
-        currentState = STATE_PAUSING;
+        if (FloodFill_GetNextCell(robotX, robotY, nextX, nextY)) {
+            // Display visual maze on OLED
+            OLED_PrintMaze(robotX, robotY, robotHeading);
+            
+            // Make navigation decision based on flood fill target
+            makeNavigationDecision(nextX, nextY);
+        } else {
+            // No valid neighbor found — robot is stuck (shouldn't happen in a valid maze)
+            // Stay in place and display error
+            resetMotorState();
+            OLED_PrintMaze(robotX, robotY, robotHeading);
+        }
+        
         stateChangeTime = millis();
     }
 
-    if (currentState == STATE_PAUSING) {
-        if (millis() - stateChangeTime >= PAUSE_DURATION) {
-            if (!targetReached) {
-                // Move to next cell
-                robotX = nextMoveX;
-                robotY = nextMoveY;
-                resetMotorState();
-                currentState = STATE_MOVING_FORWARD;
-            } else {
-                // Target reached, stop and wait
-                Motors_StopAll();
-            }
+    // ==========================================
+    // ↩️ STATE: TURNING RIGHT 90°
+    // ==========================================
+    if (currentState == STATE_TURNING_RIGHT) {
+        // Execute 90-degree right turn
+        // Left motor forward, right motor backward
+        Motor_SetLeftSpeed((int16_t)TURN_SPEED);
+        Motor_SetRightSpeed(-(int16_t)TURN_SPEED);
+        
+        // Check if turn is complete using encoder ticks
+        int32_t currentLeftTicks = Encoder_GetLeftTicks();
+        int32_t currentRightTicks = Encoder_GetRightTicks();
+        
+        int32_t leftTicksTurned = abs(currentLeftTicks - turnStartLeftTicks);
+        int32_t rightTicksTurned = abs(currentRightTicks - turnStartRightTicks);
+        
+        float avgTicksTurned = (leftTicksTurned + rightTicksTurned) / 2.0f;
+        
+        if (avgTicksTurned >= TURN_TICKS_NEEDED) {
+            // Update heading: right turn = +1
+            robotHeading = (robotHeading + 1) % 4;
+            
+            resetMotorState();
+            delay(200);  // Brief pause to let robot settle after turn
+            currentState = STATE_READING_SENSORS;
         }
+    }
+
+    // ==========================================
+    // ↪️ STATE: TURNING LEFT 90°
+    // ==========================================
+    if (currentState == STATE_TURNING_LEFT) {
+        // Execute 90-degree left turn
+        // Left motor backward, right motor forward
+        Motor_SetLeftSpeed(-(int16_t)TURN_SPEED);
+        Motor_SetRightSpeed((int16_t)TURN_SPEED);
+        
+        // Check if turn is complete using encoder ticks
+        int32_t currentLeftTicks = Encoder_GetLeftTicks();
+        int32_t currentRightTicks = Encoder_GetRightTicks();
+        
+        int32_t leftTicksTurned = abs(currentLeftTicks - turnStartLeftTicks);
+        int32_t rightTicksTurned = abs(currentRightTicks - turnStartRightTicks);
+        
+        float avgTicksTurned = (leftTicksTurned + rightTicksTurned) / 2.0f;
+        
+        if (avgTicksTurned >= TURN_TICKS_NEEDED) {
+            // Update heading: left turn = -1 (equivalent to +3 mod 4)
+            robotHeading = (robotHeading + 3) % 4;
+            
+            resetMotorState();
+            delay(200);  // Brief pause to let robot settle after turn
+            currentState = STATE_READING_SENSORS;
+        }
+    }
+
+    // ==========================================
+    // 🏆 STATE: GOAL REACHED — STOP
+    // ==========================================
+    if (currentState == STATE_REACHED_GOAL) {
+        Motors_StopAll();
+        
+        // Display final maze with all discovered walls
+        OLED_PrintMaze(robotX, robotY, robotHeading);
+        
+        // Do nothing — robot stays stopped at the goal
     }
 }

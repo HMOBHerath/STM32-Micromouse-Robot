@@ -48,11 +48,11 @@ void ToF_ReadDistances(ToFSensorData &data) {
     tofFront.rangingTest(&measure, false);
     data.frontMM = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : 8190; 
 
-    // Read Left
+    // Read Left sensor → assign to rightMM (appears right when viewing from back)
     tofLeft.rangingTest(&measure, false);
-    data.leftMM = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : 8190;
-
-    // Read Right
-    tofRight.rangingTest(&measure, false);
     data.rightMM = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : 8190;
+
+    // Read Right sensor → assign to leftMM (appears left when viewing from back)
+    tofRight.rangingTest(&measure, false);
+    data.leftMM = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : 8190;
 }
