@@ -1,5 +1,6 @@
 #include "oled.h"
 #include "config.h" // Ensure this contains your OLED_SDA, OLED_SCL, SCREEN_WIDTH, etc.
+#include "floodfill.h"
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -68,22 +69,118 @@ void OLED_PrintToFTelemetry(uint16_t front, uint16_t left, uint16_t right) {
   display.display();
 }
 
+// Display TOF reading time in microseconds
+void OLED_PrintTOFTime(uint32_t timeUs) {
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.setTextSize(2);
+  display.setTextColor(SSD1306_WHITE);
+  
+  display.println("TOF Time");
+  display.println("");
+  
+  display.print(timeUs);
+  display.println(" us");
+  
+  display.display();
+}
+
+// Display individual TOF sensor reading times
+void OLED_PrintTOFSensorTimes(uint32_t timeFrontUs, uint32_t timeLeftUs, uint32_t timeRightUs) {
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  
+  display.println("--- TOF Sensor Times ---");
+  display.println("");
+  
+  display.print("Front: ");
+  display.print(timeFrontUs);
+  display.println(" us");
+  
+  display.print("Left:  ");
+  display.print(timeLeftUs);
+  display.println(" us");
+  
+  display.print("Right: ");
+  display.print(timeRightUs);
+  display.println(" us");
+  
+  // Calculate and display total
+  uint32_t totalTime = timeFrontUs + timeLeftUs + timeRightUs;
+  display.println("");
+  display.print("Total: ");
+  display.print(totalTime);
+  display.println(" us");
+  
+  display.display();
+}
+
+// 4. Readable real-time position screen for the 128x64 OLED
+void OLED_PrintPosition(uint8_t robotX, uint8_t robotY, uint8_t heading, const char* status) {
+  extern uint8_t distances[MAZE_SIZE][MAZE_SIZE];
+
+  const char* dirNames[] = {"N", "E", "S", "W"};
+  const char* arrows[] = {"^", ">", "v", "<"};
+
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setTextSize(1);
+  display.setCursor(0, 0);
+  display.print(status);
+
+  display.setCursor(76, 0);
+  display.print("Dir:");
+  if (heading < 4) {
+    display.print(dirNames[heading]);
+    display.print(" ");
+    display.print(arrows[heading]);
+  } else {
+    display.print("?");
+  }
+
+  display.setTextSize(2);
+  display.setCursor(0, 15);
+  display.print("X:");
+  display.print(robotX);
+
+  display.setCursor(0, 37);
+  display.print("Y:");
+  display.print(robotY);
+
+  display.setTextSize(1);
+  display.setCursor(76, 18);
+  display.print("Flood");
+  display.setCursor(76, 30);
+  if (robotX < MAZE_SIZE && robotY < MAZE_SIZE) {
+    uint8_t val = distances[robotX][robotY];
+    if (val == 255) display.print("INF");
+    else display.print(val);
+  } else {
+    display.print("?");
+  }
+
+  display.display();
+}
+
 // 4. Draw Visual Maze with Walls, Flood Values, and Robot Position
 void OLED_PrintMaze(uint8_t robotX, uint8_t robotY, uint8_t heading) {
   // Access global maze data from floodfill.cpp (declared extern in floodfill.h)
-  extern uint8_t walls[5][5];
-  extern uint8_t distances[5][5];
+  extern uint8_t walls[MAZE_SIZE][MAZE_SIZE];
+  extern uint8_t distances[MAZE_SIZE][MAZE_SIZE];
   
   display.clearDisplay();
   display.setTextSize(1);
   display.setTextColor(SSD1306_WHITE);
   
   // --- Maze Grid Layout ---
-  // 5x5 maze, 12px per cell = 60px. Fits on left side of 128x64 OLED.
-  const int CELL = 12;
+  // Scale the maze to fit the OLED for different maze sizes.
+  const int CELL = (MAZE_SIZE <= 5) ? 12 : 3;
   const int OX = 1;   // Maze offset X
   const int OY = 1;   // Maze offset Y
-  const int MSIZE = 5;
+  const int MSIZE = MAZE_SIZE;
   
   for (int cx = 0; cx < MSIZE; cx++) {
     for (int cy = 0; cy < MSIZE; cy++) {
@@ -93,10 +190,10 @@ void OLED_PrintMaze(uint8_t robotX, uint8_t robotY, uint8_t heading) {
       
       // Draw walls as lines
       uint8_t w = walls[cx][cy];
-      if (w & 0x01) display.drawLine(sx, sy, sx + CELL, sy, SSD1306_WHITE);             // NORTH (top)
-      if (w & 0x04) display.drawLine(sx, sy + CELL, sx + CELL, sy + CELL, SSD1306_WHITE); // SOUTH (bottom)
-      if (w & 0x08) display.drawLine(sx, sy, sx, sy + CELL, SSD1306_WHITE);             // WEST (left)
-      if (w & 0x02) display.drawLine(sx + CELL, sy, sx + CELL, sy + CELL, SSD1306_WHITE); // EAST (right)
+      if (w & WALL_NORTH) display.drawLine(sx, sy, sx + CELL, sy, SSD1306_WHITE);             // NORTH (top)
+      if (w & WALL_SOUTH) display.drawLine(sx, sy + CELL, sx + CELL, sy + CELL, SSD1306_WHITE); // SOUTH (bottom)
+      if (w & WALL_WEST) display.drawLine(sx, sy, sx, sy + CELL, SSD1306_WHITE);             // WEST (left)
+      if (w & WALL_EAST) display.drawLine(sx + CELL, sy, sx + CELL, sy + CELL, SSD1306_WHITE); // EAST (right)
       
       // Draw flood distance value inside cell (skip 255/unreachable)
       uint8_t d = distances[cx][cy];
@@ -114,12 +211,17 @@ void OLED_PrintMaze(uint8_t robotX, uint8_t robotY, uint8_t heading) {
   // --- Draw Robot Position (filled circle) ---
   int rx = OX + robotX * CELL + CELL / 2;
   int ry = OY + (MSIZE - 1 - robotY) * CELL + CELL / 2;
-  display.fillCircle(rx, ry, 3, SSD1306_INVERSE); // Inverted so it's visible on any background
+  int robotRadius = (CELL >= 6) ? 3 : 1;
+  display.fillCircle(rx, ry, robotRadius, SSD1306_INVERSE); // Inverted so it's visible on any background
   
-  // --- Draw Target Cell (hollow square) ---
-  int tgtSx = OX + 2 * CELL + 2;  // TARGET_X=2
-  int tgtSy = OY + (MSIZE - 1 - 2) * CELL + 2;  // TARGET_Y=2
-  display.drawRect(tgtSx, tgtSy, CELL - 3, CELL - 3, SSD1306_WHITE);
+  int targetSize = (CELL >= 6) ? (CELL - 3) : 1;
+  for (int tgtX = GOAL_MIN_COORD; tgtX <= GOAL_MAX_COORD; tgtX++) {
+    for (int tgtY = GOAL_MIN_COORD; tgtY <= GOAL_MAX_COORD; tgtY++) {
+      int tgtSx = OX + tgtX * CELL + 1;
+      int tgtSy = OY + (MSIZE - 1 - tgtY) * CELL + 1;
+      display.drawRect(tgtSx, tgtSy, targetSize, targetSize, SSD1306_WHITE);
+    }
+  }
   
   // --- Right Panel: Text Info ---
   int panelX = 66;
@@ -152,7 +254,11 @@ void OLED_PrintMaze(uint8_t robotX, uint8_t robotY, uint8_t heading) {
   else display.print(val);
   
   display.setCursor(panelX, 48);
-  display.print("Tgt:(2,2)");
+  display.print("Tgt:(");
+  display.print(GOAL_MIN_COORD);
+  display.print("-");
+  display.print(GOAL_MAX_COORD);
+  display.print(")");
   
   display.display();
 }

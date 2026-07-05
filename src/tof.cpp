@@ -1,58 +1,79 @@
 #include "tof.h"
 #include <Wire.h>
-#include "config.h" // (Assuming your TOF_SDA_PIN etc. are here)
+#include "config.h"
 
-// FIX 1: Pass the pins directly to the TwoWire constructor (STM32 syntax)
+// Secondary I2C bus for TOF sensors (STM32 syntax)
 TwoWire I2C_ToF(TOF_SDA_PIN, TOF_SCL_PIN);
 
-// Instantiate sensor objects
-Adafruit_VL53L0X tofFront = Adafruit_VL53L0X();
-Adafruit_VL53L0X tofLeft = Adafruit_VL53L0X();
-Adafruit_VL53L0X tofRight = Adafruit_VL53L0X();
+// Pololu VL53L0X sensor objects
+VL53L0X tofFront;
+VL53L0X tofLeft;
+VL53L0X tofRight;
 
 void ToF_Init() {
-    // FIX 2: Call begin() empty. 
     I2C_ToF.begin();
-    I2C_ToF.setClock(400000); // Optional: matching your original fast clock speed
+    I2C_ToF.setClock(400000); // 400kHz fast mode
 
-    // 2. Set all XSHUT pins to output and pull them LOW to reset all sensors
+    // 1. Set all XSHUT pins to output and pull them LOW to reset all sensors
     pinMode(XSHUT_FRONT, OUTPUT);
     pinMode(XSHUT_LEFT, OUTPUT);
     pinMode(XSHUT_RIGHT, OUTPUT);
-    
+
     digitalWrite(XSHUT_FRONT, LOW);
     digitalWrite(XSHUT_LEFT, LOW);
     digitalWrite(XSHUT_RIGHT, LOW);
     delay(10); // Give them time to reset
 
-    // 3. Wake up and assign address to FRONT sensor
+    // 2. Wake up and assign address to FRONT sensor
     digitalWrite(XSHUT_FRONT, HIGH);
     delay(10);
-    tofFront.begin(TOF_ADDR_FRONT, false, &I2C_ToF);
+    tofFront.setBus(&I2C_ToF);
+    tofFront.init();
+    tofFront.setTimeout(500);
+    tofFront.setAddress(TOF_ADDR_FRONT);
 
-    // 4. Wake up and assign address to LEFT sensor
+    // 3. Wake up and assign address to LEFT sensor
     digitalWrite(XSHUT_LEFT, HIGH);
     delay(10);
-    tofLeft.begin(TOF_ADDR_LEFT, false, &I2C_ToF);
+    tofLeft.setBus(&I2C_ToF);
+    tofLeft.init();
+    tofLeft.setTimeout(500);
+    tofLeft.setAddress(TOF_ADDR_LEFT);
 
-    // 5. Wake up and assign address to RIGHT sensor
+    // 4. Wake up and assign address to RIGHT sensor
     digitalWrite(XSHUT_RIGHT, HIGH);
     delay(10);
-    tofRight.begin(TOF_ADDR_RIGHT, false, &I2C_ToF);
+    tofRight.setBus(&I2C_ToF);
+    tofRight.init();
+    tofRight.setTimeout(500);
+    tofRight.setAddress(TOF_ADDR_RIGHT);
+
+    // 5. Use a 20 ms timing budget and timed continuous ranging.
+    tofFront.setMeasurementTimingBudget(TOF_TIMING_BUDGET_US);
+    tofLeft.setMeasurementTimingBudget(TOF_TIMING_BUDGET_US);
+    tofRight.setMeasurementTimingBudget(TOF_TIMING_BUDGET_US);
+
+    tofFront.startContinuous(TOF_INTERMEASUREMENT_PERIOD_MS);
+    tofLeft.startContinuous(TOF_INTERMEASUREMENT_PERIOD_MS);
+    tofRight.startContinuous(TOF_INTERMEASUREMENT_PERIOD_MS);
 }
 
 void ToF_ReadDistances(ToFSensorData &data) {
-    VL53L0X_RangingMeasurementData_t measure;
-
-    // Read Front
-    tofFront.rangingTest(&measure, false);
-    data.frontMM = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : 8190; 
+    // Read Front sensor (continuous mode)
+    uint32_t t1 = micros();
+    uint16_t frontRange = tofFront.readRangeContinuousMillimeters();
+    data.timeFrontUs = micros() - t1;
+    data.frontMM = tofFront.timeoutOccurred() ? 8190 : frontRange;
 
     // Read Left sensor → assign to rightMM (appears right when viewing from back)
-    tofLeft.rangingTest(&measure, false);
-    data.rightMM = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : 8190;
+    uint32_t t2 = micros();
+    uint16_t leftRange = tofLeft.readRangeContinuousMillimeters();
+    data.timeLeftUs = micros() - t2;
+    data.rightMM = tofLeft.timeoutOccurred() ? 8190 : leftRange;
 
     // Read Right sensor → assign to leftMM (appears left when viewing from back)
-    tofRight.rangingTest(&measure, false);
-    data.leftMM = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : 8190;
+    uint32_t t3 = micros();
+    uint16_t rightRange = tofRight.readRangeContinuousMillimeters();
+    data.timeRightUs = micros() - t3;
+    data.leftMM = tofRight.timeoutOccurred() ? 8190 : rightRange;
 }

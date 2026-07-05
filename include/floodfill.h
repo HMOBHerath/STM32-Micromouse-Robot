@@ -6,9 +6,9 @@
 // ==========================================
 // 🗺️ MAZE CONFIGURATION
 // ==========================================
-#define MAZE_SIZE 5
-#define TARGET_X 2
-#define TARGET_Y 2
+#define MAZE_SIZE 16
+#define GOAL_MIN_COORD ((MAZE_SIZE / 2) - 1)
+#define GOAL_MAX_COORD (MAZE_SIZE / 2)
 
 // ==========================================
 // 🧭 DIRECTION DEFINITIONS
@@ -50,14 +50,14 @@ void FloodFill_Init();
 // Update wall data for the current cell based on ToF sensor readings and robot heading
 void FloodFill_UpdateWalls(uint8_t currentX, uint8_t currentY, uint8_t heading, bool wallFront, bool wallLeft, bool wallRight);
 
-// Recalculate all flood distances via BFS from the target cell
+// Recalculate all flood distances via BFS from the center goal cells
 void FloodFill_CalculateDistances();
 
 // Find the best neighbor cell to move to from (currentX, currentY).
 // Writes the result into nextX, nextY. Returns true if a valid move exists.
 bool FloodFill_GetNextCell(uint8_t currentX, uint8_t currentY, uint8_t &nextX, uint8_t &nextY);
 
-// Check if the given position is the goal cell
+// Check if the given position is one of the center goal cells
 bool FloodFill_IsGoalReached(uint8_t x, uint8_t y);
 
 #endif

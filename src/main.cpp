@@ -17,7 +17,7 @@ PID_Controller rightPID;
 float Kp = 1.0;
 float Ki = 0.0;
 float Kd = 0.1;
-float targetSpeed = 60.0;      
+float targetSpeed = 30.0; // Target encoder ticks per PID cycle
 
 float wall_Kp = 1.0; // Wall follow Proportional
 float wall_Kd = 0.2; // Wall follow Derivative
@@ -25,8 +25,13 @@ float wall_Kd = 0.2; // Wall follow Derivative
 // ==========================================
 // 📍 ODOMETRY & MAZE CONSTANTS
 // ==========================================
-const float WHEEL_CIRC_MM = 150.0;
+const float WHEEL_CIRC_MM = 114.0;
 const float CELL_SIZE_MM = 180.0;
+const float CELL_STOP_TOLERANCE_MM = 0.0;
+const float ACCEL_DISTANCE_MM = 45.0;
+const float BRAKE_DISTANCE_MM = 120.0;
+const float MIN_PROFILE_SPEED = 6.0;
+const float EMERGENCY_CELL_COUNT_RATIO = 0.5;
 
 // ==========================================
 // 🗺️ FLOOD FILL & POSITION TRACKING
@@ -38,17 +43,21 @@ uint8_t robotHeading = DIR_NORTH;  // Robot's facing direction
 // ==========================================
 // 🧭 WALL DETECTION & NAVIGATION
 // ==========================================
-const uint16_t WALL_DETECT_THRESHOLD = 50;  // mm - distance to detect front wall
+const uint16_t WALL_DETECT_THRESHOLD = 100;  // mm - distance to detect front wall
 const float TURN_SPEED = 60.0;              // PWM speed for turning
+const float POST_UTURN_BACKUP_MM = 20.0;
+const float POST_UTURN_BACKUP_SPEED = 35.0;
 // Distance each wheel travels during 90° turn: (π × WHEEL_BASE) / 4
 const float TURN_DISTANCE_MM = (3.14159f * WHEEL_BASE_MM) / 4.0f;
 const float TURN_TICKS_NEEDED = (TURN_DISTANCE_MM / WHEEL_CIRC_MM) * TICKS_PER_REV_LEFT;   
+const float POST_UTURN_BACKUP_TICKS = (POST_UTURN_BACKUP_MM / WHEEL_CIRC_MM) * TICKS_PER_REV_LEFT;
 
 enum RobotState {
     STATE_MOVING_FORWARD, 
     STATE_READING_SENSORS,
     STATE_TURNING_LEFT,      // State for turning left 90 degrees
     STATE_TURNING_RIGHT,     // State for turning right 90 degrees
+    STATE_BACKING_AFTER_UTURN,
     STATE_REACHED_GOAL       // Robot has reached the target cell — stop!
 };
 
@@ -57,8 +66,10 @@ RobotState currentState = STATE_READING_SENSORS;  // FIX: Start by reading senso
 // --- Tracking Variables ---
 float distanceTraveledInCell = 0.0;
 unsigned long lastPIDTime = 0;
+unsigned long lastOLEDTime = 0;
 unsigned long stateChangeTime = 0;
-const int PID_INTERVAL = 30; 
+const int PID_INTERVAL = 10; 
+const int OLED_INTERVAL = 200;
 
 int32_t prevLeftTicks = 0;
 int32_t prevRightTicks = 0;
@@ -68,10 +79,29 @@ float currentPwmL = 0, currentPwmR = 0;
 ToFSensorData tofData;
 
 // ==========================================
+// ⏱️ TIMING VARIABLES
+// ==========================================
+
+// ==========================================
 // 🔄 TURNING VARIABLES
 // ==========================================
 int32_t turnStartLeftTicks = 0;
 int32_t turnStartRightTicks = 0;
+int32_t backupStartLeftTicks = 0;
+int32_t backupStartRightTicks = 0;
+uint8_t pendingUturnRightTurns = 0;
+
+const char* getStateLabel() {
+    switch (currentState) {
+        case STATE_MOVING_FORWARD: return "MOVE";
+        case STATE_READING_SENSORS: return "SCAN";
+        case STATE_TURNING_LEFT: return "TURN L";
+        case STATE_TURNING_RIGHT: return "TURN R";
+        case STATE_BACKING_AFTER_UTURN: return "BACK";
+        case STATE_REACHED_GOAL: return "GOAL";
+        default: return "STATE";
+    }
+}
 
 // ==========================================
 // 🔧 HELPER: Reset PID & motor state
@@ -91,6 +121,18 @@ void resetMotorState() {
     distanceTraveledInCell = 0.0;
 }
 
+float calculateForwardProfileSpeed(float distanceMM) {
+    float targetDistanceMM = CELL_SIZE_MM - CELL_STOP_TOLERANCE_MM;
+    float remainingMM = targetDistanceMM - distanceMM;
+
+    float accelRatio = constrain(distanceMM / ACCEL_DISTANCE_MM, 0.0f, 1.0f);
+    float brakeRatio = constrain(remainingMM / BRAKE_DISTANCE_MM, 0.0f, 1.0f);
+    float profileRatio = min(accelRatio, brakeRatio);
+
+    float profiledSpeed = MIN_PROFILE_SPEED + ((targetSpeed - MIN_PROFILE_SPEED) * profileRatio);
+    return constrain(profiledSpeed, MIN_PROFILE_SPEED, targetSpeed);
+}
+ 
 // ==========================================
 // 🗺️ HELPER: Update Flood Fill Map
 // ==========================================
@@ -134,6 +176,7 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
     
     if (headingDiff == 0) {
         // Already facing target - move forward
+        pendingUturnRightTurns = 0;
         resetMotorState();
         currentState = STATE_MOVING_FORWARD;
     }
@@ -146,6 +189,7 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
         turnStartRightTicks = Encoder_GetRightTicks();
     }
     else if (headingDiff == 3) {
+        pendingUturnRightTurns = 0;
         // Need to turn LEFT 90°
         resetMotorState();
         delay(200);  // Let robot settle before turning
@@ -154,6 +198,7 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
         turnStartRightTicks = Encoder_GetRightTicks();
     }
     else if (headingDiff == 2) {
+        pendingUturnRightTurns = 2;
         // Need to U-turn (180°) — do a right turn first;
         // after it completes, STATE_READING_SENSORS will re-evaluate
         // and trigger another right turn to complete the 180°
@@ -237,7 +282,7 @@ void loop() {
             // as forward progress, causing the robot to think it reached 180mm way too early.
             distanceTraveledInCell += mmMoved;
 
-            if (distanceTraveledInCell >= CELL_SIZE_MM) {
+            if (distanceTraveledInCell >= CELL_SIZE_MM - CELL_STOP_TOLERANCE_MM) {
                 // Update robot position based on heading
                 if (robotHeading == DIR_NORTH && robotY < MAZE_SIZE - 1) robotY++;
                 else if (robotHeading == DIR_EAST && robotX < MAZE_SIZE - 1) robotX++;
@@ -258,12 +303,14 @@ void loop() {
                 
                 // EMERGENCY STOP: If front wall detected, stop immediately!
                 if (tofData.frontMM < WALL_DETECT_THRESHOLD) {
-                    // Update position — we've entered this cell even if not full 180mm
-                    if (robotHeading == DIR_NORTH && robotY < MAZE_SIZE - 1) robotY++;
-                    else if (robotHeading == DIR_EAST && robotX < MAZE_SIZE - 1) robotX++;
-                    else if (robotHeading == DIR_SOUTH && robotY > 0) robotY--;
-                    else if (robotHeading == DIR_WEST && robotX > 0) robotX--;
-                    
+                    // Count the cell only if we were already close to finishing it.
+                    if (distanceTraveledInCell >= CELL_SIZE_MM * EMERGENCY_CELL_COUNT_RATIO) {
+                        if (robotHeading == DIR_NORTH && robotY < MAZE_SIZE - 1) robotY++;
+                        else if (robotHeading == DIR_EAST && robotX < MAZE_SIZE - 1) robotX++;
+                        else if (robotHeading == DIR_SOUTH && robotY > 0) robotY--;
+                        else if (robotHeading == DIR_WEST && robotX > 0) robotX--;
+                    }
+
                     resetMotorState();
                     
                     if (FloodFill_IsGoalReached(robotX, robotY)) {
@@ -277,9 +324,11 @@ void loop() {
                 float lateralRight = tofData.rightMM;
                 float lateralLeft = tofData.leftMM;
                 
-                // 4. Calculate Base Speed PID
-                float pidOutL = PID_Calculate(&leftPID, targetSpeed, speedL);
-                float pidOutR = PID_Calculate(&rightPID, targetSpeed, speedR);
+                // 4. Calculate Base Speed PID with a cell motion profile
+                float desiredSpeed = calculateForwardProfileSpeed(distanceTraveledInCell);
+
+                float pidOutL = PID_Calculate(&leftPID, desiredSpeed, speedL);
+                float pidOutR = PID_Calculate(&rightPID, desiredSpeed, speedR);
 
                 currentPwmL += pidOutL;
                 currentPwmR += pidOutR;
@@ -329,7 +378,7 @@ void loop() {
         
         if (FloodFill_GetNextCell(robotX, robotY, nextX, nextY)) {
             // Display visual maze on OLED
-            OLED_PrintMaze(robotX, robotY, robotHeading);
+            //OLED_PrintMaze(robotX, robotY, robotHeading);
             
             // Make navigation decision based on flood fill target
             makeNavigationDecision(nextX, nextY);
@@ -337,7 +386,7 @@ void loop() {
             // No valid neighbor found — robot is stuck (shouldn't happen in a valid maze)
             // Stay in place and display error
             resetMotorState();
-            OLED_PrintMaze(robotX, robotY, robotHeading);
+            //OLED_PrintMaze(robotX, robotY, robotHeading);
         }
         
         stateChangeTime = millis();
@@ -364,10 +413,22 @@ void loop() {
         if (avgTicksTurned >= TURN_TICKS_NEEDED) {
             // Update heading: right turn = +1
             robotHeading = (robotHeading + 1) % 4;
-            
+
+            bool finishedPostUturnTurn = false;
+            if (pendingUturnRightTurns > 0) {
+                pendingUturnRightTurns--;
+                finishedPostUturnTurn = (pendingUturnRightTurns == 0);
+            }
+
             resetMotorState();
-            delay(200);  // Brief pause to let robot settle after turn
-            currentState = STATE_READING_SENSORS;
+            delay(20);  // Brief pause to let robot settle after turn
+            if (finishedPostUturnTurn) {
+                backupStartLeftTicks = Encoder_GetLeftTicks();
+                backupStartRightTicks = Encoder_GetRightTicks();
+                currentState = STATE_BACKING_AFTER_UTURN;
+            } else {
+                currentState = STATE_READING_SENSORS;
+            }
         }
     }
 
@@ -394,7 +455,7 @@ void loop() {
             robotHeading = (robotHeading + 3) % 4;
             
             resetMotorState();
-            delay(200);  // Brief pause to let robot settle after turn
+            delay(20);  // Brief pause to let robot settle after turn
             currentState = STATE_READING_SENSORS;
         }
     }
@@ -402,12 +463,39 @@ void loop() {
     // ==========================================
     // 🏆 STATE: GOAL REACHED — STOP
     // ==========================================
+    // ==========================================
+    // STATE: BACK UP 20 MM AFTER A 180 DEGREE TURN
+    // ==========================================
+    if (currentState == STATE_BACKING_AFTER_UTURN) {
+        Motor_SetLeftSpeed(-(int16_t)POST_UTURN_BACKUP_SPEED);
+        Motor_SetRightSpeed(-(int16_t)POST_UTURN_BACKUP_SPEED);
+
+        int32_t currentLeftTicks = Encoder_GetLeftTicks();
+        int32_t currentRightTicks = Encoder_GetRightTicks();
+
+        int32_t leftTicksBacked = abs(currentLeftTicks - backupStartLeftTicks);
+        int32_t rightTicksBacked = abs(currentRightTicks - backupStartRightTicks);
+        float avgTicksBacked = (leftTicksBacked + rightTicksBacked) / 2.0f;
+
+        if (avgTicksBacked >= POST_UTURN_BACKUP_TICKS) {
+            resetMotorState();
+            delay(20);
+            currentState = STATE_READING_SENSORS;
+        }
+    }
+
     if (currentState == STATE_REACHED_GOAL) {
         Motors_StopAll();
         
-        // Display final maze with all discovered walls
-        OLED_PrintMaze(robotX, robotY, robotHeading);
         
         // Do nothing — robot stays stopped at the goal
+    }
+
+    // ==========================================
+    // 📊 OLED DISPLAY UPDATE (200ms interval)
+    // ==========================================
+    if (currentMillis - lastOLEDTime >= OLED_INTERVAL) {
+        lastOLEDTime = currentMillis;
+        OLED_PrintPosition(robotX, robotY, robotHeading, getStateLabel());
     }
 }

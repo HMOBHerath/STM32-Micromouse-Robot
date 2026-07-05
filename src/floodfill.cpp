@@ -98,8 +98,8 @@ void FloodFill_UpdateWalls(uint8_t currentX, uint8_t currentY, uint8_t heading,
 // ==========================================
 // 🌊 BFS FLOOD DISTANCE CALCULATION
 // ==========================================
-// Runs BFS from the target cell outward. Each cell gets the minimum number of
-// moves needed to reach the target. Walls block expansion.
+// Runs BFS from the 2x2 center goal outward. Each cell gets the minimum number
+// of moves needed to reach the goal. Walls block expansion.
 // FIX: Explicit boundary checks on EVERY neighbor access, not just relying on wall flags.
 void FloodFill_CalculateDistances() {
     // Reset all distances
@@ -113,9 +113,13 @@ void FloodFill_CalculateDistances() {
     qHead = 0;
     qTail = 0;
 
-    // Seed the target cell
-    distances[TARGET_X][TARGET_Y] = 0;
-    enqueue(TARGET_X, TARGET_Y);
+    // Seed the 2x2 center goal cells for an even-sized maze like 16x16.
+    for (uint8_t x = GOAL_MIN_COORD; x <= GOAL_MAX_COORD; x++) {
+        for (uint8_t y = GOAL_MIN_COORD; y <= GOAL_MAX_COORD; y++) {
+            distances[x][y] = 0;
+            enqueue(x, y);
+        }
+    }
 
     while (!isQueueEmpty()) {
         Cell current = dequeue();
@@ -213,5 +217,6 @@ bool FloodFill_GetNextCell(uint8_t currentX, uint8_t currentY, uint8_t &nextX, u
 // 🏁 GOAL CHECK
 // ==========================================
 bool FloodFill_IsGoalReached(uint8_t x, uint8_t y) {
-    return (x == TARGET_X && y == TARGET_Y);
+    return (x >= GOAL_MIN_COORD && x <= GOAL_MAX_COORD &&
+            y >= GOAL_MIN_COORD && y <= GOAL_MAX_COORD);
 }

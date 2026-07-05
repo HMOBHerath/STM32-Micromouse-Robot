@@ -34,7 +34,7 @@
 #define OLED_SCL       PB6
 
 // --- Robot Geometry ---
-#define WHEEL_BASE_MM 94.2856   // Distance between left and right wheels (mm)
+#define WHEEL_BASE_MM 100.5   // Distance between left and right wheels (mm)
 
 // --- Encoder Resolution (ticks per revolution) ---
 // These might be different for each motor due to gear ratios
@@ -54,5 +54,10 @@
 #define TOF_ADDR_FRONT 0x30
 #define TOF_ADDR_LEFT  0x31
 #define TOF_ADDR_RIGHT 0x32
+
+// --- ToF Timing ---
+// VL53L0X practical fast mode for micromouse wall sensing.
+#define TOF_TIMING_BUDGET_US          20000
+#define TOF_INTERMEASUREMENT_PERIOD_MS 20
 
 #endif // CONFIG_H
