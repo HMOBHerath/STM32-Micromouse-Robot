@@ -34,7 +34,7 @@
 #define OLED_SCL       PB6
 
 // --- Robot Geometry ---
-#define WHEEL_BASE_MM 100.5   // Distance between left and right wheels (mm)
+#define WHEEL_BASE_MM 84.886   // Distance between left and right wheels (mm)
 
 // --- Encoder Resolution (ticks per revolution) ---
 // These might be different for each motor due to gear ratios

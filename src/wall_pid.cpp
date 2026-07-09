@@ -5,7 +5,7 @@ static float internal_Kp = 0.0;
 static float internal_Kd = 0.0;
 static float prevWallError = 0.0;
 
-const float TARGET_WALL_DIST = 60.0; 
+const float TARGET_WALL_DIST = 63.5; 
 const float MIN_VALID_WALL_DIST = 5.0;
 const float MAX_TRACK_WALL_DIST = 160.0;
 const float MAX_WALL_CORRECTION = 60.0;
