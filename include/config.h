@@ -38,8 +38,8 @@
 
 // --- Encoder Resolution (ticks per revolution) ---
 // These might be different for each motor due to gear ratios
-#define TICKS_PER_REV_LEFT   362 // Left motor encoder ticks per revolution
-#define TICKS_PER_REV_RIGHT  360   // Right motor encoder ticks per revolution
+#define TICKS_PER_REV_LEFT   197 // Left motor encoder ticks per revolution
+#define TICKS_PER_REV_RIGHT  186   // Right motor encoder ticks per revolution
 // UPDATE THESE VALUES if your encoders have different resolutions!
 
 #define TOF_SDA_PIN  PB3// Change to your actual secondary SDA pin

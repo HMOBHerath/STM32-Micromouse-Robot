@@ -25,13 +25,13 @@ void Motor_SetLeftSpeed(int16_t speed) {
     
     if (speed >= 0) {
         // Forward: IN1=HIGH, IN2=LOW
-        digitalWrite(MOTOR_L_IN1, HIGH);
-        digitalWrite(MOTOR_L_IN2, LOW);
+        digitalWrite(MOTOR_L_IN2, HIGH);
+        digitalWrite(MOTOR_L_IN1, LOW);
         analogWrite(MOTOR_L_PWM, speed);
     } else {
         // Reverse: IN1=LOW, IN2=HIGH
-        digitalWrite(MOTOR_L_IN1, LOW);
-        digitalWrite(MOTOR_L_IN2, HIGH);
+        digitalWrite(MOTOR_L_IN2, LOW);
+        digitalWrite(MOTOR_L_IN1, HIGH);
         analogWrite(MOTOR_L_PWM, -speed);
     }
 }
@@ -42,13 +42,13 @@ void Motor_SetRightSpeed(int16_t speed) {
     
     if (speed >= 0) {
         // Forward: IN1=HIGH, IN2=LOW
-        digitalWrite(MOTOR_R_IN1, HIGH);
-        digitalWrite(MOTOR_R_IN2, LOW);
+        digitalWrite(MOTOR_R_IN2, HIGH);
+        digitalWrite(MOTOR_R_IN1, LOW);
         analogWrite(MOTOR_R_PWM, speed);
     } else {
         // Reverse: IN1=LOW, IN2=HIGH
-        digitalWrite(MOTOR_R_IN1, LOW);
-        digitalWrite(MOTOR_R_IN2, HIGH);
+        digitalWrite(MOTOR_R_IN2, LOW);
+        digitalWrite(MOTOR_R_IN1, HIGH);
         analogWrite(MOTOR_R_PWM, -speed);
     }
 }

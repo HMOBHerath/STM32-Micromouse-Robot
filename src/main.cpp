@@ -17,7 +17,7 @@ PID_Controller rightPID;
 float Kp = 1.0;
 float Ki = 0.0;
 float Kd = 0.1;
-float targetSpeed = 30.0; // Target encoder ticks per PID cycle
+float targetSpeed = 20.0; // Target encoder ticks per PID cycle
 
 float wall_Kp = 0.35; // Wall follow Proportional
 float wall_Kd = 0.08; // Wall follow Derivative
@@ -27,7 +27,7 @@ float wall_Kd = 0.08; // Wall follow Derivative
 // ==========================================
 const float WHEEL_CIRC_MM = 114.0;
 const float CELL_SIZE_MM = 180.0;
-const float CELL_STOP_TOLERANCE_MM = 10.0;
+const float CELL_STOP_TOLERANCE_MM = 20.0;
 const float ACCEL_DISTANCE_MM = 40.0;
 const float BRAKE_DISTANCE_MM = 100.0;
 const float MIN_PROFILE_SPEED = 6.0;
@@ -44,7 +44,7 @@ uint8_t robotHeading = DIR_NORTH;  // Robot's facing direction
 // 🧭 WALL DETECTION & NAVIGATION
 // ==========================================
 const uint16_t WALL_DETECT_THRESHOLD = 100;  // mm - distance to detect front wall
-const float TURN_SPEED = 60.0;              // PWM speed for turning
+const float TURN_SPEED = 50.0;              // PWM speed for turning
 const float POST_UTURN_BACKUP_MM = 27.0;
 const float POST_UTURN_BACKUP_SPEED = 35.0;
 // Distance each wheel travels during 90° turn: (π × WHEEL_BASE) / 4
@@ -495,7 +495,7 @@ void loop() {
     // 📊 OLED DISPLAY UPDATE (200ms interval)
     // ==========================================
     //if (currentMillis - lastOLEDTime >= OLED_INTERVAL) {
-       // lastOLEDTime = currentMillis;
-       // OLED_PrintPosition(robotX, robotY, robotHeading, getStateLabel());
+      // lastOLEDTime = currentMillis;
+       //OLED_PrintPosition(robotX, robotY, robotHeading, getStateLabel());
     //}
 }
