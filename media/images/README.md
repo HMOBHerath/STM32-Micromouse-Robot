@@ -16,14 +16,12 @@
   <img src="micromouse_updated_prototype_2.jpeg" width="50%">
 </p>
 
-## Updated Prototype with 5×5 Maze
+## Updated Prototype with 16×16 Maze
 
 <p align="center">
   <img src="maze_16.jpeg" width="40%">
   <img src="protoype_in_16.jpeg" width="50%">
 </p>
 
-<p align="center">
-  <img src="maze_16.jpeg" width="70%">
-</p>
+
 
