@@ -19,6 +19,11 @@
 ## Updated Prototype with 5×5 Maze
 
 <p align="center">
+  <img src="maze_16.jpeg" width="40%">
+  <img src="protoype_in_16.jpeg" width="50%">
+</p>
+
+<p align="center">
   <img src="maze_16.jpeg" width="70%">
 </p>
 
