@@ -21,7 +21,7 @@
 
 <p align="center"> 
   <img src="PCB_bottom.jpeg" width="45%">
-  <img src="PCB_top.jpeg" width="35%">
+  <img src="PCB_top.jpeg" width="38%">
 </p>
 
 <p align="center">
