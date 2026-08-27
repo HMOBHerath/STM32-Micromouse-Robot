@@ -1,17 +1,17 @@
-# STM32 Micromouse Robot
+# 🐭 STM32 Micromouse Robot
 
 ![Status](https://img.shields.io/badge/status-under%20development-f4a261?style=flat-square)
 ![STM32](https://img.shields.io/badge/STM32-03234B?style=flat-square&logo=stmicroelectronics&logoColor=white)
 ![PlatformIO](https://img.shields.io/badge/PlatformIO-F5822A?style=flat-square&logo=platformio&logoColor=white)
 ![PCB](https://img.shields.io/badge/PCB-custom%202--layer-2F6F62?style=flat-square)
 
-## Overview
+## 📌 Project Overview
 
 This project is an STM32-based Micromouse robot being developed for autonomous maze navigation. It combines embedded firmware, encoder-based motor control, and a compact custom two-layer PCB to reduce wiring and create a cleaner, more reliable hardware platform.
 
 > **Project status:** Under development. Hardware and firmware will continue to be updated as testing progresses.
 
-## Main Features
+## ✨ Main Features
 
 - STM32-based embedded control
 - Two DC motors with encoder feedback
@@ -20,7 +20,7 @@ This project is an STM32-based Micromouse robot being developed for autonomous m
 - Modular project structure for firmware, PCB files, schematics, and media
 - Autonomous maze-navigation functions under development
 
-## Hardware
+## ⚙️ Hardware
 
 | Component | Purpose |
 |---|---|
@@ -29,7 +29,7 @@ This project is an STM32-based Micromouse robot being developed for autonomous m
 | Custom two-layer PCB | Integrates the electronic components and reduces external wiring |
 | Power system | Supplies the controller, motors, and supporting circuitry |
 
-## Software and Tools
+## 💻 Software & Tools
 
 - Embedded C/C++
 - PlatformIO
@@ -37,7 +37,7 @@ This project is an STM32-based Micromouse robot being developed for autonomous m
 - PCB design software
 - Git and GitHub
 
-## Development Progress
+## 🚧 Development Progress
 
 | Task | Status |
 |---|---|
@@ -47,11 +47,15 @@ This project is an STM32-based Micromouse robot being developed for autonomous m
 | Firmware integration | In progress |
 | Maze navigation and testing | Planned |
 
+## 🎥 Media
 
-## Future Work
+Robot photographs, PCB images, and testing videos will be added as development progresses.
+
+## 🚀 Future Work
 
 - Complete hardware and firmware integration
 - Calibrate encoder-based motor control
 - Implement and test maze-navigation logic
 - Improve motion accuracy and reliability
 - Document test results and final performance
+
