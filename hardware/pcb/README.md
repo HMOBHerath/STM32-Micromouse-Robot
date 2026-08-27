@@ -14,6 +14,6 @@
 ## 3D View
 
 <p align="center">
-  <img src="3d_Design.png" width="70%">
+  <img src="3D_Design.png" width="70%">
 </p>
 
