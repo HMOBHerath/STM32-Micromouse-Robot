@@ -3,5 +3,5 @@
 ## First Micromouse Prototype
 
 <p align="center">
-  <img src="micromouse_first_prototype.jpeg" width="500">
+  <img src="micromouse_first_prototype.jpeg" width="250">
 </p>
