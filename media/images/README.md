@@ -1,9 +1,10 @@
 # Micromouse Project Images
 
-## First Micromouse Prototype
+## First Micromouse Prototype With 5*5 Maze
 
 <p align="center">
-  <img src="micromouse_first_prototype.jpeg" width="200">
+  <img src="micromouse_first_prototype.jpeg" width="40%">
+  <img src="micromouse_first_Maze.jpeg" width="50%">
 </p>
 
 ---
