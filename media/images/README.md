@@ -3,7 +3,7 @@
 ## First Micromouse Prototype with 5×5 Maze
 
 <p align="center">
-  <img src="micromouse_first_prototype.jpeg" width="45%">
+  <img src="micromouse_first_prototype.jpeg" width="30%">
   <img src="micromouse_first_maze.jpeg" width="45%">
 </p>
 
