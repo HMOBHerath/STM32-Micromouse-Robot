@@ -15,3 +15,10 @@
   <img src="micromouse_updated_prototype_1.jpeg" width="40%">
   <img src="micromouse_updated_prototype_2.jpeg" width="50%">
 </p>
+
+## Updated Prototype with 5×5 Maze
+
+<p align="center">
+  <img src="maze_16" width="70%">
+</p>
+
