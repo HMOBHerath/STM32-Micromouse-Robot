@@ -29,7 +29,7 @@ void ToF_Init() {
     delay(10);
     tofFront.setBus(&I2C_ToF);
     tofFront.init();
-    tofFront.setTimeout(500);
+    tofFront.setTimeout(30);
     tofFront.setAddress(TOF_ADDR_FRONT);
 
     // 3. Wake up and assign address to LEFT sensor
@@ -37,7 +37,7 @@ void ToF_Init() {
     delay(10);
     tofLeft.setBus(&I2C_ToF);
     tofLeft.init();
-    tofLeft.setTimeout(500);
+    tofLeft.setTimeout(30);
     tofLeft.setAddress(TOF_ADDR_LEFT);
 
     // 4. Wake up and assign address to RIGHT sensor
@@ -45,7 +45,7 @@ void ToF_Init() {
     delay(10);
     tofRight.setBus(&I2C_ToF);
     tofRight.init();
-    tofRight.setTimeout(500);
+    tofRight.setTimeout(30);
     tofRight.setAddress(TOF_ADDR_RIGHT);
 
     // 5. Use a 20 ms timing budget and timed continuous ranging.
@@ -63,17 +63,28 @@ void ToF_ReadDistances(ToFSensorData &data) {
     uint32_t t1 = micros();
     uint16_t frontRange = tofFront.readRangeContinuousMillimeters();
     data.timeFrontUs = micros() - t1;
-    data.frontMM = tofFront.timeoutOccurred() ? 8190 : frontRange;
+    data.frontValid = !tofFront.timeoutOccurred() && frontRange < TOF_TIMEOUT_MM;
+    if (data.frontValid) {
+        // Apply the raw sensor offset before downstream processing; clamp at zero.
+        data.frontMM = frontRange > 15 ? frontRange - 15 : 0;
+        data.lastValidFrontMs = millis();
+    }
 
     // Read Left sensor → assign to rightMM (appears right when viewing from back)
     uint32_t t2 = micros();
     uint16_t leftRange = tofLeft.readRangeContinuousMillimeters();
     data.timeLeftUs = micros() - t2;
-    data.rightMM = tofLeft.timeoutOccurred() ? 8190 : leftRange;
+    data.leftValid = !tofLeft.timeoutOccurred() && leftRange < TOF_TIMEOUT_MM;
+    if (data.leftValid) {
+        data.leftMM = leftRange > 5 ? leftRange - 5 : 0;
+    }
 
-    // Read Right sensor → assign to leftMM (appears left when viewing from back)
+    // Read Right sensor → assign to rightMM (appears right when viewing from back)
     uint32_t t3 = micros();
     uint16_t rightRange = tofRight.readRangeContinuousMillimeters();
     data.timeRightUs = micros() - t3;
-    data.leftMM = tofRight.timeoutOccurred() ? 8190 : rightRange;
+    data.rightValid = !tofRight.timeoutOccurred() && rightRange < TOF_TIMEOUT_MM;
+    if (data.rightValid) {
+        data.rightMM = rightRange;
+    }
 }

@@ -7,7 +7,7 @@ volatile int32_t rightTicks = 0;
 // Interrupt Service Routines (ISRs)
 void leftEncoderISR() {
     // Read the B pin to determine direction
-    if (digitalRead(ENC_L_A) == HIGH) {
+    if (digitalRead(ENC_L_B) == HIGH) {
         leftTicks++;
     } else {
         leftTicks--;
@@ -15,7 +15,7 @@ void leftEncoderISR() {
 }
 
 void rightEncoderISR() {
-    if (digitalRead(ENC_R_A) == HIGH) {
+    if (digitalRead(ENC_R_B) == HIGH) {
         rightTicks++;
     } else {
         rightTicks--;
@@ -29,8 +29,8 @@ void Encoders_Init(void) {
     pinMode(ENC_R_B, INPUT_PULLUP);
 
     // Attach interrupts to the A channels
-    attachInterrupt(digitalPinToInterrupt(ENC_L_B), leftEncoderISR, RISING);
-    attachInterrupt(digitalPinToInterrupt(ENC_R_B), rightEncoderISR, RISING);
+    attachInterrupt(digitalPinToInterrupt(ENC_L_A), leftEncoderISR, RISING);
+    attachInterrupt(digitalPinToInterrupt(ENC_R_A), rightEncoderISR, RISING);
 }
 
 int32_t Encoder_GetLeftTicks(void) {

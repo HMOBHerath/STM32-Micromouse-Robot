@@ -118,7 +118,8 @@ void OLED_PrintTOFSensorTimes(uint32_t timeFrontUs, uint32_t timeLeftUs, uint32_
 }
 
 // 4. Readable real-time position screen for the 128x64 OLED
-void OLED_PrintPosition(uint8_t robotX, uint8_t robotY, uint8_t heading, const char* status) {
+void OLED_PrintPosition(uint8_t robotX, uint8_t robotY, uint8_t heading, const char* status,
+                        float distanceMM, int32_t leftTicks, int32_t rightTicks) {
   extern uint8_t distances[MAZE_SIZE][MAZE_SIZE];
 
   const char* dirNames[] = {"N", "E", "S", "W"};
@@ -161,6 +162,16 @@ void OLED_PrintPosition(uint8_t robotX, uint8_t robotY, uint8_t heading, const c
   } else {
     display.print("?");
   }
+
+  display.setCursor(64, 42);
+  display.print("mm:");
+  display.print(distanceMM, 0);
+  display.setCursor(0, 56);
+  display.print("L:");
+  display.print(leftTicks);
+  display.setCursor(64, 56);
+  display.print("R:");
+  display.print(rightTicks);
 
   display.display();
 }
