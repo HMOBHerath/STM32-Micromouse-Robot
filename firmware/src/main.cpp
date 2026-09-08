@@ -31,15 +31,15 @@ float targetForwardPwm = 180.0f;
 float maxSpeedPidTrimPwm = 18.0f;
 float maxForwardPwmStep = 5.0f;
 
-float wall_Kp = 0.2; // Wall follow Proportional
-float wall_Kd = 0.0; // Wall follow Derivative
+float wall_Kp = 1; // Wall follow Proportional
+float wall_Kd = 0.05; // Wall follow Derivative
 
 // ==========================================
 // 📍 ODOMETRY & MAZE CONSTANTS
 // ==========================================
 const float WHEEL_CIRC_MM = 103.673;
 const float CELL_SIZE_MM = 180.0;
-const float CELL_COMPLETION_TOLERANCE_MM = 20.0;
+const float CELL_COMPLETION_TOLERANCE_MM = 10.0;
 const float CELL_COMPLETION_DISTANCE_MM = CELL_SIZE_MM - CELL_COMPLETION_TOLERANCE_MM;
 const float ACCEL_DISTANCE_MM = 30.0;
 const float BRAKE_DISTANCE_MM = 60.0;
@@ -68,18 +68,23 @@ const uint32_t FRONT_TOF_STALE_TIMEOUT_MS = 200;
 const float TURN_SPEED = 60.0;              // PWM speed for turning
 const uint32_t POST_TURN_SETTLE_MS = 80;
 const float POST_TURN_ALIGNMENT_DISTANCE_MM = 30.0f;
-const float POST_UTURN_BACKUP_MM = 27.0;
-const float POST_UTURN_BACKUP_SPEED = 35.0;
+// Post-U-turn backup disabled.
+// const float POST_UTURN_BACKUP_MM = 18.0;
+// const float POST_UTURN_BACKUP_SPEED = 35.0;
+// const uint32_t POST_UTURN_BACKUP_TIMEOUT_MS = 1000;
 // Distance each wheel travels during 90° turn: (π × WHEEL_BASE) / 4
 const float TURN_DISTANCE_MM = (3.14159f * WHEEL_BASE_MM) / 4.0f;
-const float POST_UTURN_BACKUP_TICKS = (POST_UTURN_BACKUP_MM / WHEEL_CIRC_MM) * TICKS_PER_REV_LEFT;
+const float UTURN_DISTANCE_MM = 2.0f * TURN_DISTANCE_MM;
 
 enum RobotState {
     STATE_MOVING_FORWARD, 
     STATE_READING_SENSORS,
     STATE_TURNING_LEFT,      // State for turning left 90 degrees
     STATE_TURNING_RIGHT,     // State for turning right 90 degrees
-    STATE_BACKING_AFTER_UTURN,
+    STATE_UTURN_LEFT,        // Continuous 180-degree dead-end turn
+    STATE_UTURN_RIGHT,
+    // STATE_BACKING_AFTER_UTURN,
+    // STATE_BACKUP_TIMEOUT_STOP,
     STATE_SENSOR_STALE_STOP,
     STATE_REACHED_GOAL       // Robot has reached the target cell — stop!
 };
@@ -91,12 +96,11 @@ float distanceTraveledInCell = 0.0;
 uint32_t lastControlTime = 0;
 uint32_t lastControlSampleTime = 0;
 uint32_t lastToFTime = 0;
-uint32_t lastOLEDTime = 0;
+bool goalOLEDDisplayed = false;
 uint32_t lastTimingDebugPrintMs = 0;
 unsigned long stateChangeTime = 0;
-const uint32_t CONTROL_INTERVAL_MS = 10;
+const uint32_t CONTROL_INTERVAL_MS = 5;
 const uint32_t TOF_INTERVAL_MS = 20;
-const uint32_t OLED_INTERVAL_MS = 200;
 const uint32_t TIMING_DEBUG_PRINT_INTERVAL_MS = 500;
 const float CONTROL_INTERVAL_SECONDS = CONTROL_INTERVAL_MS / 1000.0f;
 
@@ -123,8 +127,11 @@ ToFSensorData tofData = {TOF_TIMEOUT_MM, TOF_TIMEOUT_MM, TOF_TIMEOUT_MM, false, 
 // ==========================================
 int32_t turnStartLeftTicks = 0;
 int32_t turnStartRightTicks = 0;
-int32_t backupStartLeftTicks = 0;
-int32_t backupStartRightTicks = 0;
+// int32_t backupStartLeftTicks = 0;
+// int32_t backupStartRightTicks = 0;
+// uint32_t backupStartTimeMs = 0;
+// bool backupLeftDone = false;
+// bool backupRightDone = false;
 uint8_t pendingUturnRightTurns = 0;
 bool postTurnAlignmentPending = false;
 bool postTurnForwardMove = false;
@@ -138,7 +145,10 @@ const char* getStateLabel() {
         case STATE_READING_SENSORS: return "SCAN";
         case STATE_TURNING_LEFT: return "TURN L";
         case STATE_TURNING_RIGHT: return "TURN R";
-        case STATE_BACKING_AFTER_UTURN: return "BACK";
+        case STATE_UTURN_LEFT: return "180 L";
+        case STATE_UTURN_RIGHT: return "180 R";
+        // case STATE_BACKING_AFTER_UTURN: return "BACK";
+        // case STATE_BACKUP_TIMEOUT_STOP: return "BACK ERR";
         case STATE_SENSOR_STALE_STOP: return "SAFE";
         case STATE_REACHED_GOAL: return "GOAL";
         default: return "STATE";
@@ -204,6 +214,17 @@ void preparePostTurnAlignment() {
     lastToFTime = millis() - TOF_INTERVAL_MS;
 }
 
+// Post-U-turn backup helper disabled along with its motor-control block below.
+/*
+void beginPostUturnBackup() {
+    backupStartLeftTicks = Encoder_GetLeftTicks();
+    backupStartRightTicks = Encoder_GetRightTicks();
+    backupStartTimeMs = millis();
+    backupLeftDone = backupRightDone = false;
+    currentState = STATE_BACKING_AFTER_UTURN;
+}
+*/
+
 float calculateForwardProfileSpeedMMps(float distanceMM, float accelerationStartMM = 0.0f) {
     float remainingMM = CELL_COMPLETION_DISTANCE_MM - distanceMM;
 
@@ -249,6 +270,14 @@ void updateFloodFillMap(const ToFSensorData &data) {
 // ==========================================
 // 🧭 HELPER: Navigation Decision Logic (Flood Fill Based)
 // ==========================================
+bool isDeadEnd(const ToFSensorData &data) {
+    return data.frontValid && data.frontMM < WALL_DETECT_THRESHOLD &&
+           data.leftValid && data.leftMM > MIN_VALID_SIDE_TOF_MM &&
+           data.leftMM < SIDE_WALL_DETECT_THRESHOLD_MM &&
+           data.rightValid && data.rightMM > MIN_VALID_SIDE_TOF_MM &&
+           data.rightMM < SIDE_WALL_DETECT_THRESHOLD_MM;
+}
+
 void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
     // Determine which direction nextCell is relative to current position
     uint8_t targetHeading = DIR_NORTH;  // Default
@@ -272,6 +301,18 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
     
     // Calculate turns needed to face target heading
     uint8_t headingDiff = (targetHeading - robotHeading + 4) % 4;
+
+    if (headingDiff == 2 && isDeadEnd(tofData)) {
+        // Choose once from the calibrated side clearances. Ties turn right.
+        bool turnLeft = tofData.leftMM > tofData.rightMM;
+        pendingUturnRightTurns = 0;
+        resetMotorState();
+        delay(200);
+        turnStartLeftTicks = Encoder_GetLeftTicks();
+        turnStartRightTicks = Encoder_GetRightTicks();
+        currentState = turnLeft ? STATE_UTURN_LEFT : STATE_UTURN_RIGHT;
+        return;
+    }
     
     if (headingDiff == 0) {
         // Already facing target - move forward
@@ -344,7 +385,7 @@ void setup() {
     lastControlTime = millis();
     lastControlSampleTime = lastControlTime;
     lastToFTime = lastControlTime - TOF_INTERVAL_MS;
-    lastOLEDTime = lastControlTime;
+    goalOLEDDisplayed = false;
     lastTimingDebugPrintMs = lastControlTime;
     // Start in STATE_READING_SENSORS so the robot makes its first navigation decision
     currentState = STATE_READING_SENSORS;
@@ -628,21 +669,15 @@ void loop() {
             // Update heading: right turn = +1
             robotHeading = (robotHeading + 1) % 4;
 
-            bool finishedPostUturnTurn = false;
             if (pendingUturnRightTurns > 0) {
                 pendingUturnRightTurns--;
-                finishedPostUturnTurn = (pendingUturnRightTurns == 0);
             }
 
             resetMotorState();
             preparePostTurnAlignment();
-            if (finishedPostUturnTurn) {
-                backupStartLeftTicks = Encoder_GetLeftTicks();
-                backupStartRightTicks = Encoder_GetRightTicks();
-                currentState = STATE_BACKING_AFTER_UTURN;
-            } else {
-                currentState = STATE_READING_SENSORS;
-            }
+            // Backup disabled after the U-turn; stay stopped for a fresh scan.
+            // beginPostUturnBackup();
+            currentState = STATE_READING_SENSORS;
         }
     }
 
@@ -679,25 +714,58 @@ void loop() {
     // 🏆 STATE: GOAL REACHED — STOP
     // ==========================================
     // ==========================================
-    // STATE: BACK UP 20 MM AFTER A 180 DEGREE TURN
+    // STATE: CONTINUOUS DEAD-END U-TURN
     // ==========================================
-    if (currentState == STATE_BACKING_AFTER_UTURN) {
-        Motor_SetLeftSpeed(-(int16_t)POST_UTURN_BACKUP_SPEED);
-        Motor_SetRightSpeed(-(int16_t)POST_UTURN_BACKUP_SPEED);
+    if (currentState == STATE_UTURN_LEFT || currentState == STATE_UTURN_RIGHT) {
+        bool turnLeft = currentState == STATE_UTURN_LEFT;
+        int32_t leftTicksTurned = abs(Encoder_GetLeftTicks() - turnStartLeftTicks);
+        int32_t rightTicksTurned = abs(Encoder_GetRightTicks() - turnStartRightTicks);
+        bool leftTurnDone = leftTicksTurned * WHEEL_CIRC_MM / TICKS_PER_REV_LEFT >= UTURN_DISTANCE_MM;
+        bool rightTurnDone = rightTicksTurned * WHEEL_CIRC_MM / TICKS_PER_REV_RIGHT >= UTURN_DISTANCE_MM;
 
-        int32_t currentLeftTicks = Encoder_GetLeftTicks();
-        int32_t currentRightTicks = Encoder_GetRightTicks();
+        Motor_SetLeftSpeed(leftTurnDone ? 0 : (int16_t)(turnLeft ? -TURN_SPEED : TURN_SPEED));
+        Motor_SetRightSpeed(rightTurnDone ? 0 : (int16_t)(turnLeft ? TURN_SPEED : -TURN_SPEED));
 
-        int32_t leftTicksBacked = abs(currentLeftTicks - backupStartLeftTicks);
-        int32_t rightTicksBacked = abs(currentRightTicks - backupStartRightTicks);
-        float avgTicksBacked = (leftTicksBacked + rightTicksBacked) / 2.0f;
-
-        if (avgTicksBacked >= POST_UTURN_BACKUP_TICKS) {
+        if (leftTurnDone && rightTurnDone) {
+            // Update heading only after the full rotation; no scan or reset at 90 degrees.
+            robotHeading = (robotHeading + 2) % 4;
             resetMotorState();
-            delay(20);
+            preparePostTurnAlignment();
+            // Backup disabled after the U-turn; stay stopped for a fresh scan.
+            // beginPostUturnBackup();
             currentState = STATE_READING_SENSORS;
         }
     }
+
+    // Entire post-U-turn backup routine disabled, including both reverse commands.
+    /*
+    if (currentState == STATE_BACKING_AFTER_UTURN) {
+        int32_t currentLeftTicks = Encoder_GetLeftTicks();
+        int32_t currentRightTicks = Encoder_GetRightTicks();
+
+        // Reverse ticks are negative. Forward movement must not count as backup.
+        float leftBackedMM = (backupStartLeftTicks - currentLeftTicks) * WHEEL_CIRC_MM / TICKS_PER_REV_LEFT;
+        float rightBackedMM = (backupStartRightTicks - currentRightTicks) * WHEEL_CIRC_MM / TICKS_PER_REV_RIGHT;
+        // Latch each stop so encoder bounce cannot restart a completed wheel.
+        backupLeftDone = backupLeftDone || leftBackedMM >= POST_UTURN_BACKUP_MM;
+        backupRightDone = backupRightDone || rightBackedMM >= POST_UTURN_BACKUP_MM;
+
+        if (backupLeftDone && backupRightDone) {
+            resetMotorState();
+            // Settle and flush so navigation uses a scan captured after backup.
+            preparePostTurnAlignment();
+            currentState = STATE_READING_SENSORS;
+        } else if (millis() - backupStartTimeMs >= POST_UTURN_BACKUP_TIMEOUT_MS) {
+            // A stalled wheel or missing encoder signal must not keep reversing.
+            // Hold stopped until reset; do not navigate from an incomplete maneuver.
+            resetMotorState();
+            currentState = STATE_BACKUP_TIMEOUT_STOP;
+        } else {
+            Motor_SetLeftSpeed(backupLeftDone ? 0 : -(int16_t)POST_UTURN_BACKUP_SPEED);
+            Motor_SetRightSpeed(backupRightDone ? 0 : -(int16_t)POST_UTURN_BACKUP_SPEED);
+        }
+    }
+    */
 
     if (currentState == STATE_REACHED_GOAL) {
         Motors_StopAll();
@@ -707,13 +775,13 @@ void loop() {
     }
 
     // ==========================================
-    // 📊 OLED DISPLAY UPDATE (200ms interval)
+    // OLED updates once at the goal to avoid blocking control during movement.
     // ==========================================
     printTimingDiagnostics(currentMillis);
 
-    if (currentMillis - lastOLEDTime >= OLED_INTERVAL_MS) {
-        lastOLEDTime += OLED_INTERVAL_MS;
+    if (currentState == STATE_REACHED_GOAL && !goalOLEDDisplayed) {
         OLED_PrintPosition(robotX, robotY, robotHeading, getStateLabel(),
                            distanceTraveledInCell, prevLeftTicks, prevRightTicks);
+        goalOLEDDisplayed = true;
     }
 }
