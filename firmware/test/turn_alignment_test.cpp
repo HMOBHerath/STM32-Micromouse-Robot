@@ -3,10 +3,29 @@
 #include <cmath>
 #include <cstring>
 #include "../src/main.cpp"
+#include "../src/explore_return.cpp"
+#include "../src/fast_run.cpp"
+
+uint8_t walls[MAZE_SIZE][MAZE_SIZE];
+uint8_t distances[MAZE_SIZE][MAZE_SIZE];
+static uint32_t testLED;
+void digitalWrite(uint32_t pin, uint32_t value) { assert(pin == PC13); testLED = value; }
+static int testDip1 = HIGH, testDip2 = HIGH;
+static bool testPullup1, testPullup2;
+void pinMode(uint32_t pin, uint32_t mode) {
+    if (pin == PC13) { assert(mode == OUTPUT); return; }
+    assert(mode == INPUT_PULLUP);
+    if (pin == PB1) testPullup1 = true;
+    else if (pin == PB15) testPullup2 = true;
+    else assert(false);
+}
+int digitalRead(uint32_t pin) { return pin == PB1 ? testDip1 : testDip2; }
 
 static uint32_t testNow;
 static int32_t testLeftTicks, testRightTicks;
 static int16_t testLeftPWM, testRightPWM;
+static int testMotorStops, testWallCorrections;
+static float testDesiredSpeed;
 static int testWallScans;
 static int testToFReads;
 static bool testFrontTimeout;
@@ -20,7 +39,7 @@ int32_t Encoder_GetRightTicks() { return testRightTicks; }
 void Encoders_Reset() { testLeftTicks = testRightTicks = 0; }
 void Encoders_Init() {}
 void Motors_Init() {}
-void Motors_StopAll() { testLeftPWM = testRightPWM = 0; }
+void Motors_StopAll() { ++testMotorStops; testLeftPWM = testRightPWM = 0; }
 void Motor_SetLeftSpeed(int16_t speed) {
     if (testForbidReverseAfterTurn) assert(speed >= 0);
     testLeftPWM = speed;
@@ -41,10 +60,10 @@ void ToF_ReadDistances(ToFSensorData &data) {
             testFrontTimeout ? data.lastValidFrontMs : testNow};
 }
 void PID_Init(PID_Controller*, float, float, float) {}
-float PID_Calculate(PID_Controller*, float, float) { return 0; }
+float PID_Calculate(PID_Controller*, float target, float) { testDesiredSpeed = target; return 0; }
 void WallPID_Init(float, float) {}
 void WallPID_Reset() {}
-float WallPID_CalculateFromError(float) { return 0; }
+float WallPID_CalculateFromError(float) { ++testWallCorrections; return 0; }
 void FloodFill_Init() {}
 void FloodFill_UpdateWalls(uint8_t, uint8_t, uint8_t, bool, bool, bool) { ++testWallScans; }
 void FloodFill_CalculateDistances() {}
@@ -160,7 +179,238 @@ static void checkStoppedFreshScan() {
     testExpectStoppedForToF = false;
 }
 
+static void startStraightReturn() {
+    startTurn(true);
+    memset(walls, 0, sizeof(walls));
+    runMode = MODE_SAME_PATH_RETURN;
+    runPhase = PHASE_RETURN;
+    outboundRoute.reset();
+    for (int i = 0; i < 3; ++i) outboundRoute.recordMove(DIR_NORTH);
+    outboundRoute.beginReturn();
+    robotX = 0; robotY = 3; robotHeading = DIR_SOUTH;
+    makeNavigationDecision(0, 2);
+    assert(straightCellsRemaining == 3);
+}
+
+static void testContinuousReturn() {
+    startStraightReturn();
+    int stops = testMotorStops, corrections = testWallCorrections;
+    // No braking or motor reset at the old 170 mm boundary.
+    distanceTraveledInCell = straightDistanceTraveled = 179;
+    testNow += CONTROL_INTERVAL_MS;
+    loop();
+    assert(robotY == 3 && testMotorStops == stops && testDesiredSpeed == targetSpeedMMps);
+    assert(testWallCorrections > corrections);
+    distanceTraveledInCell = straightDistanceTraveled = 183;
+    testNow += CONTROL_INTERVAL_MS;
+    loop();
+    assert(robotY == 2 && straightCellsRemaining == 2 && distanceTraveledInCell == 3);
+    assert(testMotorStops == stops && testDesiredSpeed == targetSpeedMMps);
+    distanceTraveledInCell = 181; straightDistanceTraveled = 361;
+    testNow += CONTROL_INTERVAL_MS;
+    loop();
+    assert(robotY == 1 && straightCellsRemaining == 1 && distanceTraveledInCell == 1);
+    assert(testMotorStops == stops && testDesiredSpeed == targetSpeedMMps);
+    distanceTraveledInCell = CELL_COMPLETION_DISTANCE_MM - 1;
+    straightDistanceTraveled = 2 * CELL_SIZE_MM + distanceTraveledInCell;
+    testNow += CONTROL_INTERVAL_MS;
+    loop();
+    assert(testDesiredSpeed < targetSpeedMMps && testMotorStops == stops);
+    distanceTraveledInCell = CELL_COMPLETION_DISTANCE_MM;
+    straightDistanceTraveled = 2 * CELL_SIZE_MM + distanceTraveledInCell;
+    testNow += CONTROL_INTERVAL_MS;
+    loop();
+    assert(robotY == 0 && outboundRoute.finished() && runPhase == PHASE_FINISHED);
+    assert(currentState == STATE_REACHED_GOAL && testLeftPWM == 0 && testRightPWM == 0);
+
+    // A turn ends the segment even when the route continues afterward.
+    startStraightReturn();
+    outboundRoute.reset();
+    outboundRoute.recordMove(DIR_NORTH);
+    outboundRoute.recordMove(DIR_EAST);
+    outboundRoute.recordMove(DIR_EAST);
+    outboundRoute.beginReturn();
+    robotX = 2; robotY = 1; robotHeading = DIR_WEST;
+    makeNavigationDecision(1, 1);
+    assert(straightCellsRemaining == 2);
+    distanceTraveledInCell = straightDistanceTraveled = CELL_SIZE_MM + CELL_COMPLETION_DISTANCE_MM;
+    testNow += CONTROL_INTERVAL_MS;
+    loop();
+    assert(robotX == 0 && robotY == 1 && !outboundRoute.finished());
+    assert(currentState == STATE_TURNING_LEFT);
+
+    // Interrupted segments remain stopped; no restart from a false cell center.
+    for (bool stale : {false, true}) {
+        startStraightReturn();
+        distanceTraveledInCell = straightDistanceTraveled = 50;
+        if (stale) tofData.lastValidFrontMs = testNow - FRONT_TOF_STALE_TIMEOUT_MS - 1;
+        else tofData.frontMM = EMERGENCY_FRONT_STOP_DISTANCE_MM;
+        testNow += CONTROL_INTERVAL_MS;
+        loop();
+        assert(currentState == STATE_ROUTE_ERROR && robotY == 3);
+        assert(testLeftPWM == 0 && testRightPWM == 0);
+        testNow += TOF_INTERVAL_MS;
+        loop();
+        assert(currentState == STATE_ROUTE_ERROR && testLeftPWM == 0 && testRightPWM == 0);
+    }
+    runMode = MODE_NORMAL;
+    runPhase = PHASE_OUTBOUND;
+}
+
+static void testFastModeSelection() {
+    for (bool atHome : {false, true}) {
+        startTurn(true);
+        memset(walls, 0, sizeof(walls));
+        ExploreReturn_Init();
+        for (uint8_t y = 0; y < GOAL_MIN_COORD; ++y) ExploreReturn_RecordMove(0, y, DIR_NORTH);
+        for (uint8_t x = 0; x < GOAL_MIN_COORD; ++x) ExploreReturn_RecordMove(x, GOAL_MIN_COORD, DIR_EAST);
+        uint8_t savedOpen[MAZE_SIZE][MAZE_SIZE];
+        memcpy(savedOpen, knownOpenPassages, sizeof(savedOpen));
+        runMode = atHome ? MODE_SAME_PATH_RETURN : MODE_NORMAL;
+        runPhase = atHome ? PHASE_FINISHED : PHASE_OUTBOUND;
+        robotX = robotY = atHome ? 0 : GOAL_MIN_COORD;
+        robotHeading = DIR_SOUTH;
+        currentState = STATE_REACHED_GOAL;
+        testRunCompleted = true;
+        fastSelectionArmed = false;
+        testDip1 = LOW; testDip2 = LOW;
+        serviceFastSelection();
+        testNow += FAST_SELECTION_DEBOUNCE_MS;
+        serviceFastSelection();
+        assert(fastSelectionArmed);
+        testDip1 = HIGH; // OFF/ON
+        serviceFastSelection();
+        testNow += FAST_SELECTION_DEBOUNCE_MS - 1;
+        serviceFastSelection();
+        assert(currentState == STATE_REACHED_GOAL);
+        ++testNow;
+        assert(serviceFastSelection() && currentState == STATE_FAST_READY);
+        assert(testLeftPWM == 0 && testRightPWM == 0);
+        // Moving away from OFF/ON cancels the countdown; no map is cleared.
+        testDip1 = LOW;
+        assert(serviceFastSelection() && currentState == STATE_REACHED_GOAL);
+        serviceFastSelection();
+        testNow += FAST_SELECTION_DEBOUNCE_MS;
+        serviceFastSelection();
+        testDip1 = HIGH;
+        serviceFastSelection();
+        testNow += FAST_SELECTION_DEBOUNCE_MS;
+        assert(serviceFastSelection() && currentState == STATE_FAST_READY);
+        testNow += FAST_START_DELAY_MS - 1;
+        assert(serviceFastSelection());
+        ++testNow;
+        assert(!serviceFastSelection());
+        assert(runMode == MODE_FAST_RUN && currentState == STATE_READING_SENSORS);
+        assert(robotX == 0 && robotY == 0 && robotHeading == (atHome ? DIR_SOUTH : DIR_NORTH));
+        assert(!tofData.frontValid && discardNextToFRead);
+        assert(memcmp(savedOpen, knownOpenPassages, sizeof(savedOpen)) == 0);
+        uint8_t nx, ny;
+        assert(fastRoute.nextCell(0, 0, nx, ny) && nx == 0 && ny == 1);
+        // A selection made during movement cannot alter the running mode.
+        testDip1 = testDip2 = HIGH;
+        currentState = STATE_MOVING_FORWARD;
+        assert(!serviceFastSelection() && runMode == MODE_FAST_RUN);
+    }
+
+    // Cold-start OFF/ON must not launch with an empty maze.
+    testDip1 = HIGH; testDip2 = LOW;
+    setup();
+    assert(currentState == STATE_WAIT_FAST && !testRunCompleted);
+    testNow += FAST_START_DELAY_MS;
+    serviceFastSelection();
+    assert(currentState == STATE_WAIT_FAST && testLeftPWM == 0 && testRightPWM == 0);
+
+    // Complete a continuous fast segment into the center, then stay there.
+    startTurn(true);
+    memset(walls, 0, sizeof(walls));
+    runMode = MODE_FAST_RUN; runPhase = PHASE_OUTBOUND;
+    fastRoute.reset();
+    fastRoute.recordMove(DIR_SOUTH);
+    fastRoute.recordMove(DIR_SOUTH);
+    fastRoute.beginReturn();
+    robotX = GOAL_MIN_COORD; robotY = GOAL_MIN_COORD - 2; robotHeading = DIR_NORTH;
+    makeNavigationDecision(robotX, robotY + 1);
+    assert(straightCellsRemaining == 2);
+    distanceTraveledInCell = straightDistanceTraveled = CELL_SIZE_MM + CELL_COMPLETION_DISTANCE_MM;
+    testNow += CONTROL_INTERVAL_MS;
+    loop();
+    assert(isGoalCell(robotX, robotY) && fastRoute.finished());
+    assert(runPhase == PHASE_FINISHED && currentState == STATE_REACHED_GOAL);
+    assert(testLeftPWM == 0 && testRightPWM == 0);
+    assert(strcmp(getStateLabel(), "GOAL") == 0);
+    fastSelectionArmed = false;
+    testNow += FAST_START_DELAY_MS;
+    serviceFastSelection();
+    assert(currentState == STATE_REACHED_GOAL);
+    runMode = MODE_NORMAL; runPhase = PHASE_OUTBOUND;
+    testDip1 = testDip2 = HIGH;
+}
+
 int main() {
+    testFastModeSelection();
+    testContinuousReturn();
+    for (int mode = 0; mode < 4; ++mode) {
+        testDip1 = (mode & 1) ? LOW : HIGH;
+        testDip2 = (mode & 2) ? LOW : HIGH;
+        setup();
+        assert(testPullup1 && testPullup2);
+        assert(int(runMode) == mode);
+        assert(currentState == (mode == 2 ? STATE_WAIT_FAST : STATE_READING_SENSORS));
+        assert(testLeftPWM == 0 && testRightPWM == 0);
+    }
+    runMode = MODE_NORMAL;
+    robotX = robotY = GOAL_MIN_COORD;
+    assert(runFinishedAtCurrentCell());
+    runMode = MODE_EXPLORE_RETURN;
+    runPhase = PHASE_OUTBOUND;
+    ExploreReturn_RecordMove(0, 0, DIR_NORTH);
+    assert(!runFinishedAtCurrentCell());
+    assert(runPhase == PHASE_RETURN);
+    assert(exploredPassages[0][0] & WALL_NORTH);
+    assert(!runFinishedAtCurrentCell()); // Repeated center checks cannot stop the return.
+    robotX = robotY = 0;
+    assert(runFinishedAtCurrentCell() && runPhase == PHASE_FINISHED);
+    currentState = STATE_REACHED_GOAL;
+    assert(strcmp(getStateLabel(), "HOME") == 0);
+    // Both odometry completion and emergency-front arrival must transition at
+    // center without invoking the old unconditional goal stop in return mode.
+    for (bool emergency : {false, true}) {
+        for (RunMode mode : {MODE_NORMAL, MODE_EXPLORE_RETURN, MODE_SAME_PATH_RETURN}) {
+            startTurn(true);
+            runMode = mode;
+            runPhase = PHASE_OUTBOUND;
+            ExploreReturn_Init();
+            outboundRoute.reset();
+            robotX = GOAL_MIN_COORD;
+            robotY = GOAL_MIN_COORD - 1;
+            currentState = STATE_MOVING_FORWARD;
+            distanceTraveledInCell = CELL_COMPLETION_DISTANCE_MM;
+            if (emergency) tofData.frontMM = EMERGENCY_FRONT_STOP_DISTANCE_MM;
+            testNow += CONTROL_INTERVAL_MS;
+            loop();
+            assert(robotY == GOAL_MIN_COORD);
+            assert((currentState == STATE_REACHED_GOAL) == (mode == MODE_NORMAL));
+            assert(runPhase == (mode == MODE_NORMAL ? PHASE_OUTBOUND : PHASE_RETURN));
+        }
+        for (RunMode mode : {MODE_EXPLORE_RETURN, MODE_SAME_PATH_RETURN}) {
+        startTurn(true);
+        runMode = mode;
+        runPhase = PHASE_RETURN;
+        outboundRoute.reset();
+        outboundRoute.recordMove(DIR_NORTH);
+        outboundRoute.beginReturn();
+        robotX = 0; robotY = 1; robotHeading = DIR_SOUTH;
+        currentState = STATE_MOVING_FORWARD;
+        distanceTraveledInCell = CELL_COMPLETION_DISTANCE_MM;
+        if (emergency) tofData.frontMM = EMERGENCY_FRONT_STOP_DISTANCE_MM;
+        testNow += CONTROL_INTERVAL_MS;
+        loop();
+        assert(robotX == 0 && robotY == 0 && currentState == STATE_REACHED_GOAL);
+        assert(runPhase == PHASE_FINISHED && testLeftPWM == 0 && testRightPWM == 0);
+        }
+    }
+    runMode = MODE_NORMAL;
+    runPhase = PHASE_OUTBOUND;
     const int32_t leftTarget = int32_t(std::ceil(TURN_DISTANCE_MM / WHEEL_CIRC_MM * TICKS_PER_REV_LEFT));
     const int32_t rightTarget = int32_t(std::ceil(TURN_DISTANCE_MM / WHEEL_CIRC_MM * TICKS_PER_REV_RIGHT));
     for (bool right : {false, true}) {

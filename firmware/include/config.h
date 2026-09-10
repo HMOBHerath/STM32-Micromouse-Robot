@@ -3,6 +3,11 @@
 
 #include <Arduino.h>
 
+// Each DIP switch connects its GPIO to GND when ON (active LOW).
+#define DIP_SWITCH_1_PIN PB1
+#define DIP_SWITCH_2_PIN PB15
+#define STATUS_LED_PIN PC13  // F411 Black Pill onboard LED
+
 // --- Motor Pins (IN1/IN2 Dual Control + PWM) ---
 // Left Motor
 #define MOTOR_L_IN1    PA5

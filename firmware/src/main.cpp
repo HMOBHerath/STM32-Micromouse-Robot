@@ -8,6 +8,9 @@
 #include "wall_pid.h"
 #include "floodfill.h" 
 #include "front_approach.h"
+#include "explore_return.h"
+#include "route_replay.h"
+#include "fast_run.h"
 
 #define ENABLE_TIMING_DEBUG 0
 
@@ -39,7 +42,7 @@ float wall_Kd = 0.05; // Wall follow Derivative
 // ==========================================
 const float WHEEL_CIRC_MM = 103.673;
 const float CELL_SIZE_MM = 180.0;
-const float CELL_COMPLETION_TOLERANCE_MM = 10.0;
+const float CELL_COMPLETION_TOLERANCE_MM = 5;
 const float CELL_COMPLETION_DISTANCE_MM = CELL_SIZE_MM - CELL_COMPLETION_TOLERANCE_MM;
 const float ACCEL_DISTANCE_MM = 30.0;
 const float BRAKE_DISTANCE_MM = 60.0;
@@ -51,6 +54,31 @@ const float EMERGENCY_CELL_COUNT_RATIO = 0.5;
 uint8_t robotX = 0;  // Robot's current X position in maze
 uint8_t robotY = 0;  // Robot's current Y position in maze
 uint8_t robotHeading = DIR_NORTH;  // Robot's facing direction
+
+enum RunMode { MODE_NORMAL = 0, MODE_EXPLORE_RETURN = 1, MODE_FAST_RUN = 2, MODE_SAME_PATH_RETURN = 3 };
+enum RunPhase { PHASE_OUTBOUND, PHASE_RETURN, PHASE_FINISHED };
+RunMode runMode = MODE_NORMAL;
+RunPhase runPhase = PHASE_OUTBOUND;
+RouteReplay outboundRoute;
+RouteReplay fastRoute;
+bool testRunCompleted = false;
+bool fastSelectionArmed = false;
+RunMode stoppedDipCandidate = MODE_FAST_RUN;
+uint32_t stoppedDipSince = 0, fastStartTime = 0;
+const uint32_t FAST_SELECTION_DEBOUNCE_MS = 100;
+const uint32_t FAST_START_DELAY_MS = 3000;
+
+RunMode readDipMode() {
+    return static_cast<RunMode>((digitalRead(DIP_SWITCH_1_PIN) == LOW ? 1 : 0) |
+                               (digitalRead(DIP_SWITCH_2_PIN) == LOW ? 2 : 0));
+}
+
+void readRunMode() {
+    pinMode(DIP_SWITCH_1_PIN, INPUT_PULLUP);
+    pinMode(DIP_SWITCH_2_PIN, INPUT_PULLUP);
+    delay(20);
+    runMode = readDipMode();
+}
 
 // ==========================================
 // 🧭 WALL DETECTION & NAVIGATION
@@ -86,20 +114,47 @@ enum RobotState {
     // STATE_BACKING_AFTER_UTURN,
     // STATE_BACKUP_TIMEOUT_STOP,
     STATE_SENSOR_STALE_STOP,
+    STATE_ROUTE_ERROR,
+    STATE_WAIT_FAST,
+    STATE_FAST_READY,
     STATE_REACHED_GOAL       // Robot has reached the target cell — stop!
 };
 
 RobotState currentState = STATE_READING_SENSORS;  // FIX: Start by reading sensors, not moving
 
+void updateStatusLED() {
+    bool finished = currentState == STATE_REACHED_GOAL;
+    bool stopped = currentState == STATE_READING_SENSORS ||
+                   currentState == STATE_SENSOR_STALE_STOP || currentState == STATE_ROUTE_ERROR;
+    bool infinity = stopped && distances[robotX][robotY] == 255;
+    digitalWrite(STATUS_LED_PIN, finished || (infinity && (millis() / 500U) % 2U) ? HIGH : LOW);
+}
+
 // --- Tracking Variables ---
 float distanceTraveledInCell = 0.0;
+uint16_t straightCellsRemaining = 1;
+float straightDistanceTraveled = 0.0f;
+
+bool isFastReturn() { return runMode == MODE_SAME_PATH_RETURN && runPhase == PHASE_RETURN; }
+bool isContinuousRun() { return isFastReturn() || runMode == MODE_FAST_RUN; }
+RouteReplay &activeRoute() { return runMode == MODE_FAST_RUN ? fastRoute : outboundRoute; }
+
+void recordCellArrival() {
+    ExploreReturn_RecordMove(robotX, robotY, robotHeading);
+    if (runMode == MODE_SAME_PATH_RETURN) outboundRoute.recordMove(robotHeading);
+    if (runMode == MODE_FAST_RUN) fastRoute.recordMove(robotHeading);
+    if (robotHeading == DIR_NORTH && robotY < MAZE_SIZE - 1) robotY++;
+    else if (robotHeading == DIR_EAST && robotX < MAZE_SIZE - 1) robotX++;
+    else if (robotHeading == DIR_SOUTH && robotY > 0) robotY--;
+    else if (robotHeading == DIR_WEST && robotX > 0) robotX--;
+}
 uint32_t lastControlTime = 0;
 uint32_t lastControlSampleTime = 0;
 uint32_t lastToFTime = 0;
 bool goalOLEDDisplayed = false;
 uint32_t lastTimingDebugPrintMs = 0;
 unsigned long stateChangeTime = 0;
-const uint32_t CONTROL_INTERVAL_MS = 5;
+const uint32_t CONTROL_INTERVAL_MS = 1;
 const uint32_t TOF_INTERVAL_MS = 20;
 const uint32_t TIMING_DEBUG_PRINT_INTERVAL_MS = 500;
 const float CONTROL_INTERVAL_SECONDS = CONTROL_INTERVAL_MS / 1000.0f;
@@ -142,7 +197,7 @@ const char* getStateLabel() {
         case STATE_MOVING_FORWARD:
             return postTurnForwardMove && distanceTraveledInCell < POST_TURN_ALIGNMENT_DISTANCE_MM
                 ? "ALIGN" : "MOVE";
-        case STATE_READING_SENSORS: return "SCAN";
+        case STATE_READING_SENSORS: return runPhase == PHASE_RETURN ? "RETURN" : "SCAN";
         case STATE_TURNING_LEFT: return "TURN L";
         case STATE_TURNING_RIGHT: return "TURN R";
         case STATE_UTURN_LEFT: return "180 L";
@@ -150,7 +205,11 @@ const char* getStateLabel() {
         // case STATE_BACKING_AFTER_UTURN: return "BACK";
         // case STATE_BACKUP_TIMEOUT_STOP: return "BACK ERR";
         case STATE_SENSOR_STALE_STOP: return "SAFE";
-        case STATE_REACHED_GOAL: return "GOAL";
+        case STATE_ROUTE_ERROR: return "ROUTE ERR";
+        case STATE_WAIT_FAST: return "NO MAP";
+        case STATE_FAST_READY: return "FAST IN 3";
+        case STATE_REACHED_GOAL: return
+            (robotX == 0 && robotY == 0 && runPhase == PHASE_FINISHED ? "HOME" : "GOAL");
         default: return "STATE";
     }
 }
@@ -158,6 +217,29 @@ const char* getStateLabel() {
 bool isGoalCell(uint8_t x, uint8_t y) {
     return (x >= GOAL_MIN_COORD && x <= GOAL_MAX_COORD &&
             y >= GOAL_MIN_COORD && y <= GOAL_MAX_COORD);
+}
+
+// Called after arrival as well as after a scan. Never clear maze memory here.
+bool runFinishedAtCurrentCell() {
+    if (runMode == MODE_NORMAL) {
+        if (isGoalCell(robotX, robotY)) { testRunCompleted = true; return true; }
+        return false;
+    }
+    if (runMode == MODE_FAST_RUN) {
+        if (isGoalCell(robotX, robotY) && fastRoute.finished()) runPhase = PHASE_FINISHED;
+        return runPhase == PHASE_FINISHED;
+    }
+    if (runPhase == PHASE_OUTBOUND && isGoalCell(robotX, robotY)) {
+        runPhase = PHASE_RETURN;
+        if (runMode == MODE_SAME_PATH_RETURN) outboundRoute.beginReturn();
+        else ExploreReturn_Begin();
+    }
+    if (runPhase == PHASE_RETURN && robotX == 0 && robotY == 0 &&
+        (runMode != MODE_SAME_PATH_RETURN || outboundRoute.finished())) {
+        runPhase = PHASE_FINISHED;
+        testRunCompleted = true;
+    }
+    return runPhase == PHASE_FINISHED;
 }
 
 void recordMotorControlExecutionTime(uint32_t startUs) {
@@ -200,6 +282,63 @@ void resetMotorState() {
     prevLeftTicks = 0;
     prevRightTicks = 0;
     distanceTraveledInCell = 0.0;
+    straightCellsRemaining = 1;
+    straightDistanceTraveled = 0.0f;
+}
+
+// DIP changes affect only a completed run. Movement and error stops cannot
+// trigger another run. No maze initialization occurs when starting fast mode.
+bool serviceFastSelection() {
+    if (currentState != STATE_REACHED_GOAL && currentState != STATE_WAIT_FAST &&
+        currentState != STATE_FAST_READY) return false;
+    RunMode selected = readDipMode();
+    uint32_t now = millis();
+    if (currentState == STATE_FAST_READY) {
+        Motors_StopAll();
+        if (selected != MODE_FAST_RUN) {
+            currentState = STATE_REACHED_GOAL;
+            goalOLEDDisplayed = false;
+            fastSelectionArmed = false;
+            return true;
+        }
+        if (now - fastStartTime < FAST_START_DELAY_MS) return true;
+        // Returning home preserves the actual heading. A center-only test (or
+        // completed fast run) requires manual placement at start facing north.
+        if (robotX != 0 || robotY != 0) robotHeading = DIR_NORTH;
+        robotX = robotY = 0;
+        runMode = MODE_FAST_RUN;
+        runPhase = PHASE_OUTBOUND;
+        resetMotorState();
+        pendingUturnRightTurns = 0;
+        postTurnAlignmentPending = postTurnForwardMove = false;
+        discardNextToFRead = true;
+        tofData.frontValid = tofData.leftValid = tofData.rightValid = false;
+        tofData.lastValidFrontMs = 0;
+        lastControlTime = lastControlSampleTime = now;
+        lastToFTime = now - TOF_INTERVAL_MS;
+        goalOLEDDisplayed = false;
+        currentState = STATE_READING_SENSORS;
+        return false;
+    }
+    if (selected != stoppedDipCandidate) {
+        stoppedDipCandidate = selected;
+        stoppedDipSince = now;
+    }
+    if (now - stoppedDipSince < FAST_SELECTION_DEBOUNCE_MS) return false;
+    if (selected != MODE_FAST_RUN) { fastSelectionArmed = true; return false; }
+    if (!fastSelectionArmed) return false;
+    fastSelectionArmed = false;
+    bool validPosition = (robotX == 0 && robotY == 0) || isGoalCell(robotX, robotY);
+    if (!testRunCompleted || !validPosition || !FastRun_Plan(fastRoute)) {
+        currentState = STATE_WAIT_FAST;
+        goalOLEDDisplayed = false;
+        return false;
+    }
+    resetMotorState();
+    fastStartTime = now;
+    currentState = STATE_FAST_READY;
+    OLED_PrintPosition(robotX, robotY, robotHeading, "FAST IN 3", 0, 0, 0);
+    return true;
 }
 
 void preparePostTurnAlignment() {
@@ -225,8 +364,9 @@ void beginPostUturnBackup() {
 }
 */
 
-float calculateForwardProfileSpeedMMps(float distanceMM, float accelerationStartMM = 0.0f) {
-    float remainingMM = CELL_COMPLETION_DISTANCE_MM - distanceMM;
+float calculateForwardProfileSpeedMMps(float distanceMM, float accelerationStartMM = 0.0f,
+                                      float totalDistanceMM = CELL_COMPLETION_DISTANCE_MM) {
+    float remainingMM = totalDistanceMM - distanceMM;
 
     float accelRatio = constrain((distanceMM - accelerationStartMM) / ACCEL_DISTANCE_MM, 0.0f, 1.0f);
     float brakeRatio = constrain(remainingMM / BRAKE_DISTANCE_MM, 0.0f, 1.0f);
@@ -263,6 +403,12 @@ void updateFloodFillMap(const ToFSensorData &data) {
     
     // Update walls in the flood fill map
     FloodFill_UpdateWalls(robotX, robotY, robotHeading, wallFront, wallLeft, wallRight);
+    ExploreReturn_Observe(robotX, robotY, robotHeading,
+        data.frontValid && data.frontMM < TOF_TIMEOUT_MM, wallFront);
+    ExploreReturn_Observe(robotX, robotY, (robotHeading + 3) % 4,
+        data.leftValid && data.leftMM > MIN_VALID_SIDE_TOF_MM && data.leftMM < TOF_TIMEOUT_MM, wallLeft);
+    ExploreReturn_Observe(robotX, robotY, (robotHeading + 1) % 4,
+        data.rightValid && data.rightMM > MIN_VALID_SIDE_TOF_MM && data.rightMM < TOF_TIMEOUT_MM, wallRight);
     // Recalculate distances based on new wall information
     FloodFill_CalculateDistances();
 }
@@ -320,6 +466,13 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
         resetMotorState();
         postTurnForwardMove = postTurnAlignmentPending;
         postTurnAlignmentPending = false;
+        if (isContinuousRun()) {
+            straightCellsRemaining = activeRoute().straightCells(robotX, robotY, robotHeading);
+            if (straightCellsRemaining == 0) {
+                currentState = STATE_ROUTE_ERROR;
+                return;
+            }
+        }
         currentState = STATE_MOVING_FORWARD;
     }
     else if (headingDiff == 1) {
@@ -356,6 +509,8 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
 // 🚀 SETUP
 // ==========================================
 void setup() {
+    pinMode(STATUS_LED_PIN, OUTPUT);
+    digitalWrite(STATUS_LED_PIN, LOW);
     delay(500);
 
 #if ENABLE_TIMING_DEBUG
@@ -373,6 +528,14 @@ void setup() {
     
     // Initialize Flood Fill Algorithm
     FloodFill_Init();
+    ExploreReturn_Init();
+    outboundRoute.reset();
+    fastRoute.reset();
+    testRunCompleted = fastSelectionArmed = false;
+    stoppedDipCandidate = MODE_FAST_RUN;
+    stoppedDipSince = millis();
+    runPhase = PHASE_OUTBOUND;
+    readRunMode();
     robotX = 0;  // Starting position
     robotY = 0;
     robotHeading = DIR_NORTH;  // Facing north
@@ -389,12 +552,20 @@ void setup() {
     lastTimingDebugPrintMs = lastControlTime;
     // Start in STATE_READING_SENSORS so the robot makes its first navigation decision
     currentState = STATE_READING_SENSORS;
+    if (runMode == MODE_FAST_RUN) currentState = STATE_WAIT_FAST;
 }
 
 // ==========================================
 // ♾️ MAIN LOOP
 // ==========================================
 void loop() {
+    updateStatusLED();  // Non-blocking: 1000 ms HIGH / 1000 ms LOW at infinity.
+    if (serviceFastSelection()) return;
+    if ((runMode == MODE_SAME_PATH_RETURN || runMode == MODE_FAST_RUN) && !activeRoute().healthy()) {
+        currentState = STATE_ROUTE_ERROR;
+        Motors_StopAll();
+        return;
+    }
     uint32_t currentMillis = millis();
     lastValidFrontMeasurementAgeMs = tofData.lastValidFrontMs != 0
         ? currentMillis - tofData.lastValidFrontMs
@@ -451,22 +622,36 @@ void loop() {
             // If the PID causes the wheels to vibrate backward slightly, abs() will falsely add that 
             // as forward progress, causing the robot to think it reached 180mm way too early.
             distanceTraveledInCell += mmMoved;
+            straightDistanceTraveled += mmMoved;
+
+            // Pass intermediate cells at the full 180 mm pitch without resetting
+            // encoders, PWM or PID. Retain overshoot from this control sample.
+            while (isContinuousRun() && straightCellsRemaining > 1 && distanceTraveledInCell >= CELL_SIZE_MM) {
+                recordCellArrival();
+                --straightCellsRemaining;
+                distanceTraveledInCell -= CELL_SIZE_MM;
+            }
 
             bool frontToFRecent = tofData.lastValidFrontMs != 0 &&
                                   (currentMillis - tofData.lastValidFrontMs <= FRONT_TOF_STALE_TIMEOUT_MS);
             bool frontToFUsable = frontToFRecent && tofData.frontMM < TOF_TIMEOUT_MM;
 
             if (frontToFUsable && tofData.frontMM <= EMERGENCY_FRONT_STOP_DISTANCE_MM) {
+                // An unexpected stop mid-segment cannot safely restart from a
+                // cell center. Hold until reset rather than lose partial travel.
+                if (isContinuousRun() && (straightCellsRemaining > 1 ||
+                    distanceTraveledInCell < CELL_SIZE_MM * EMERGENCY_CELL_COUNT_RATIO)) {
+                    resetMotorState();
+                    currentState = STATE_ROUTE_ERROR;
+                    return;
+                }
                 if (distanceTraveledInCell >= CELL_SIZE_MM * EMERGENCY_CELL_COUNT_RATIO) {
-                    if (robotHeading == DIR_NORTH && robotY < MAZE_SIZE - 1) robotY++;
-                    else if (robotHeading == DIR_EAST && robotX < MAZE_SIZE - 1) robotX++;
-                    else if (robotHeading == DIR_SOUTH && robotY > 0) robotY--;
-                    else if (robotHeading == DIR_WEST && robotX > 0) robotX--;
+                    recordCellArrival();
                 }
 
                 resetMotorState();
 
-                if (isGoalCell(robotX, robotY)) {
+                if (runFinishedAtCurrentCell()) {
                     currentState = STATE_REACHED_GOAL;
                 } else {
                     currentState = STATE_READING_SENSORS;
@@ -476,23 +661,20 @@ void loop() {
             }
 
             if (!frontToFRecent) {
+                bool interruptedReturn = isContinuousRun();
                 resetMotorState();
-                currentState = STATE_SENSOR_STALE_STOP;
+                currentState = interruptedReturn ? STATE_ROUTE_ERROR : STATE_SENSOR_STALE_STOP;
                 recordMotorControlExecutionTime(controlStartUs);
                 return;
             }
 
-            if (distanceTraveledInCell >= CELL_COMPLETION_DISTANCE_MM) {
-                // Update robot position based on heading
-                if (robotHeading == DIR_NORTH && robotY < MAZE_SIZE - 1) robotY++;
-                else if (robotHeading == DIR_EAST && robotX < MAZE_SIZE - 1) robotX++;
-                else if (robotHeading == DIR_SOUTH && robotY > 0) robotY--;
-                else if (robotHeading == DIR_WEST && robotX > 0) robotX--;
+            if (straightCellsRemaining == 1 && distanceTraveledInCell >= CELL_COMPLETION_DISTANCE_MM) {
+                recordCellArrival();
                 
                 resetMotorState();
 
                 // FIX: Check if we've reached the goal BEFORE doing anything else
-                if (isGoalCell(robotX, robotY)) {
+                if (runFinishedAtCurrentCell()) {
                     currentState = STATE_REACHED_GOAL;
                 } else {
                     currentState = STATE_READING_SENSORS;
@@ -512,8 +694,11 @@ void loop() {
                 // 4. Calculate Base Speed PID with a cell motion profile
                 // Give the existing wall controller a slow entry after a turn, then
                 // accelerate over the next 30 mm. Braking still uses actual cell progress.
-                float desiredSpeedMMps = calculateForwardProfileSpeedMMps(distanceTraveledInCell,
-                    postTurnForwardMove ? POST_TURN_ALIGNMENT_DISTANCE_MM : 0.0f);
+                float profileDistance = isContinuousRun() ? straightDistanceTraveled : distanceTraveledInCell;
+                float profileEnd = profileDistance + (straightCellsRemaining - 1) * CELL_SIZE_MM +
+                    CELL_COMPLETION_DISTANCE_MM - distanceTraveledInCell;
+                float desiredSpeedMMps = calculateForwardProfileSpeedMMps(profileDistance,
+                    postTurnForwardMove ? POST_TURN_ALIGNMENT_DISTANCE_MM : 0.0f, profileEnd);
                 // Front-wall slowdown works independently of encoder cell completion.
                 float frontApproachScale = FrontApproachScale(tofData.frontMM,
                     EMERGENCY_FRONT_STOP_DISTANCE_MM, FRONT_SLOWDOWN_DISTANCE_MM);
@@ -619,7 +804,7 @@ void loop() {
         updateFloodFillMap(tofData);
         
         // FIX: Check goal AFTER updating walls (in case we started on the goal)
-        if (FloodFill_IsGoalReached(robotX, robotY)) {
+        if (runFinishedAtCurrentCell()) {
             resetMotorState();
             currentState = STATE_REACHED_GOAL;
             return;
@@ -629,7 +814,15 @@ void loop() {
         uint8_t nextX = robotX;
         uint8_t nextY = robotY;
         
-        if (FloodFill_GetNextCell(robotX, robotY, nextX, nextY)) {
+        bool hasNextCell = runMode == MODE_FAST_RUN
+            ? fastRoute.nextCell(robotX, robotY, nextX, nextY)
+            : runPhase == PHASE_RETURN
+            ? (runMode == MODE_SAME_PATH_RETURN
+                ? outboundRoute.nextCell(robotX, robotY, nextX, nextY)
+                : ExploreReturn_GetNextCell(robotX, robotY, nextX, nextY))
+            : FloodFill_GetNextCell(robotX, robotY, nextX, nextY);
+        if ((runMode == MODE_SAME_PATH_RETURN || runMode == MODE_FAST_RUN) && !activeRoute().healthy()) hasNextCell = false;
+        if (hasNextCell) {
             // Display visual maze on OLED
             //OLED_PrintMaze(robotX, robotY, robotHeading);
             
@@ -779,7 +972,7 @@ void loop() {
     // ==========================================
     printTimingDiagnostics(currentMillis);
 
-    if (currentState == STATE_REACHED_GOAL && !goalOLEDDisplayed) {
+    if ((currentState == STATE_REACHED_GOAL || currentState == STATE_WAIT_FAST) && !goalOLEDDisplayed) {
         OLED_PrintPosition(robotX, robotY, robotHeading, getStateLabel(),
                            distanceTraveledInCell, prevLeftTicks, prevRightTicks);
         goalOLEDDisplayed = true;
