@@ -1,6 +1,7 @@
 #include "oled.h"
 #include "config.h" // Ensure this contains your OLED_SDA, OLED_SCL, SCREEN_WIDTH, etc.
 #include "floodfill.h"
+#include "tof.h"
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -24,6 +25,35 @@ void OLED_Init() {
   }
 
   display.clearDisplay();
+  display.display();
+}
+
+// INF means a successful no-target response; errors must not look like open space.
+void OLED_PrintFrontStatus(uint8_t robotX, uint8_t robotY, const char* status,
+                          uint16_t frontMM, bool frontValid, bool frontRecent) {
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextSize(1);
+  display.setCursor(0, 0);
+  display.print(status);
+  display.setCursor(0, 16);
+  display.print("Cell: ");
+  display.print(robotX);
+  display.print(",");
+  display.print(robotY);
+  display.setCursor(0, 32);
+  display.print("Front: ");
+  if (!frontValid) display.print("ERROR");
+  else if (!frontRecent) display.print("STALE");
+  else if (frontMM >= TOF_TIMEOUT_MM) display.print("INF");
+  else {
+    display.print(frontMM);
+    display.print(" mm");
+  }
+  display.setCursor(0, 48);
+  display.print("Infinity: ");
+  if (!frontValid || !frontRecent) display.print("?");
+  else display.print(frontMM >= TOF_TIMEOUT_MM ? "YES" : "NO");
   display.display();
 }
 

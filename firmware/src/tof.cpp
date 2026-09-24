@@ -63,10 +63,14 @@ void ToF_ReadDistances(ToFSensorData &data) {
     uint32_t t1 = micros();
     uint16_t frontRange = tofFront.readRangeContinuousMillimeters();
     data.timeFrontUs = micros() - t1;
-    data.frontValid = !tofFront.timeoutOccurred() && frontRange < TOF_TIMEOUT_MM;
+    bool frontTimedOut = tofFront.timeoutOccurred();
+    data.frontValid = !frontTimedOut && tofFront.last_status == 0;
     if (data.frontValid) {
-        // Apply the raw sensor offset before downstream processing; clamp at zero.
-        data.frontMM = frontRange > 15 ? frontRange - 15 : 0;
+        // A completed no-target measurement is fresh, but is not a wall distance.
+        // Apply the 15 mm offset only to in-range readings; clamp at zero.
+        data.frontMM = frontRange < TOF_TIMEOUT_MM
+            ? (frontRange > 15 ? frontRange - 15 : 0)
+            : TOF_TIMEOUT_MM;
         data.lastValidFrontMs = millis();
     }
 

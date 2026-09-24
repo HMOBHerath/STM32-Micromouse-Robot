@@ -3,7 +3,6 @@
 #include "motors.h"
 #include "encoders.h"
 #include "pid.h"
-#include "oled.h"
 #include "tof.h"
 #include "wall_pid.h"
 #include "floodfill.h" 
@@ -11,6 +10,7 @@
 #include "explore_return.h"
 #include "route_replay.h"
 #include "fast_run.h"
+#include "bmi160_gyro.h"
 
 #define ENABLE_TIMING_DEBUG 0
 
@@ -20,32 +20,37 @@ PID_Controller rightPID;
 // ==========================================
 // 🛠️ PID TUNING CONSTANTS
 // ==========================================
-float Kp = 0.05f;
+float Kp = 1.0f;
 float Ki = 0.0f;
 float Kd = 0.0f;
-float targetSpeedMMps = 280.0f;
-float minimumProfileSpeedMMps = 80.0f;
+float targetSpeedMMps = 240.0f;
+float minimumProfileSpeedMMps = 150.0f;
 float straightEncoderKp = 0.003f; // PWM correction per mm/s wheel-speed difference
+float headingKp = 0.40f;         // PWM correction per degree of heading error
+float headingKd = 0.02f;         // PWM correction per degree/second of yaw rate
 float speedFilterAlpha = 0.10f;
 float minMovingPwmLeft = 60.0f;
 float minMovingPwmRight = 60.0f;
 float baseForwardPwm = 80.0f;
-float targetForwardPwm = 180.0f;
+float targetForwardPwm = 170.0f;
+const float normalSearchBoundaryPwm = 140.0f;
 float maxSpeedPidTrimPwm = 18.0f;
 float maxForwardPwmStep = 5.0f;
 
-float wall_Kp = 1; // Wall follow Proportional
-float wall_Kd = 0.05; // Wall follow Derivative
+float wall_Kp = 0.55; // Wall follow Proportional
+float wall_Kd = 0.12; // Wall follow Derivative
 
 // ==========================================
 // 📍 ODOMETRY & MAZE CONSTANTS
 // ==========================================
-const float WHEEL_CIRC_MM = 103.673;
-const float CELL_SIZE_MM = 180.0;
-const float CELL_COMPLETION_TOLERANCE_MM = 5;
+const float WHEEL_CIRC_MM = 103.678;
+const float CELL_SIZE_MM = 175.0;
+const float CELL_COMPLETION_TOLERANCE_MM = 10.0;
 const float CELL_COMPLETION_DISTANCE_MM = CELL_SIZE_MM - CELL_COMPLETION_TOLERANCE_MM;
+const float START_REAR_TO_AXLE_MM = 22.0f;
+const float FIRST_CELL_DISTANCE_MM = CELL_SIZE_MM + (CELL_SIZE_MM/2 - START_REAR_TO_AXLE_MM);
 const float ACCEL_DISTANCE_MM = 30.0;
-const float BRAKE_DISTANCE_MM = 60.0;
+const float BRAKE_DISTANCE_MM = 100.0;
 const float EMERGENCY_CELL_COUNT_RATIO = 0.5;
 
 // ==========================================
@@ -55,22 +60,24 @@ uint8_t robotX = 0;  // Robot's current X position in maze
 uint8_t robotY = 0;  // Robot's current Y position in maze
 uint8_t robotHeading = DIR_NORTH;  // Robot's facing direction
 
-enum RunMode { MODE_NORMAL = 0, MODE_EXPLORE_RETURN = 1, MODE_FAST_RUN = 2, MODE_SAME_PATH_RETURN = 3 };
-enum RunPhase { PHASE_OUTBOUND, PHASE_RETURN, PHASE_FINISHED };
+enum RunMode { MODE_NORMAL = 0, MODE_FAST_RUN_52 = 1, MODE_FAST_RUN = 2, MODE_NONE = 3 };
+enum RunPhase { PHASE_OUTBOUND, PHASE_FINISHED };
 RunMode runMode = MODE_NORMAL;
 RunPhase runPhase = PHASE_OUTBOUND;
-RouteReplay outboundRoute;
 RouteReplay fastRoute;
 bool testRunCompleted = false;
 bool fastSelectionArmed = false;
 RunMode stoppedDipCandidate = MODE_FAST_RUN;
+RunMode pendingFastMode = MODE_FAST_RUN;
 uint32_t stoppedDipSince = 0, fastStartTime = 0;
 const uint32_t FAST_SELECTION_DEBOUNCE_MS = 100;
 const uint32_t FAST_START_DELAY_MS = 3000;
 
 RunMode readDipMode() {
-    return static_cast<RunMode>((digitalRead(DIP_SWITCH_1_PIN) == LOW ? 1 : 0) |
-                               (digitalRead(DIP_SWITCH_2_PIN) == LOW ? 2 : 0));
+    const uint8_t dipSelection =
+        (digitalRead(DIP_SWITCH_1_PIN) == LOW ? 1 : 0) |
+        (digitalRead(DIP_SWITCH_2_PIN) == LOW ? 2 : 0);
+    return static_cast<RunMode>(dipSelection);
 }
 
 void readRunMode() {
@@ -91,16 +98,29 @@ static_assert(FRONT_SLOWDOWN_DISTANCE_MM > EMERGENCY_FRONT_STOP_DISTANCE_MM,
               "Front slowdown must start before the stop distance");
 const float SIDE_WALL_DETECT_THRESHOLD_MM = 120.0f;
 const float SIDE_WALL_TARGET_DISTANCE_MM = 55.5f;
+const float SWITCH_1_ON_SIDE_WALL_TARGET_DISTANCE_MM = 55.5f;
 const float MIN_VALID_SIDE_TOF_MM = 5.0f;
 const uint32_t FRONT_TOF_STALE_TIMEOUT_MS = 200;
-const float TURN_SPEED = 60.0;              // PWM speed for turning
+// Gyro-turn controller tuning. MIN_TURN_PWM must remain high enough to
+// physically rotate both wheels; MAX_TURN_PWM limits the initial fast turn.
+const float TURN_KP = 0.70f;                // PWM per degree of heading error
+const float TURN_KD = 0.03f;                // PWM per degree/second of gyro rate
+const float MAX_TURN_PWM = 60.0f;
+const float MIN_TURN_PWM = 55.0f;
+const float TURN_ANGLE_TOLERANCE_DEG = 3.0f;
+const float TURN_SETTLE_RATE_DPS = 5.0f;
+const float TURN_ENCODER_SAFETY_FACTOR = 1.75f;
+const float MAZE_HEADING_NORTH_DEG = 0.0f;
+const float MAZE_HEADING_EAST_DEG = 90.0f;
+const float MAZE_HEADING_SOUTH_DEG = 180.0f;
+const float MAZE_HEADING_WEST_DEG = 270.0f;
 const uint32_t POST_TURN_SETTLE_MS = 80;
 const float POST_TURN_ALIGNMENT_DISTANCE_MM = 30.0f;
 // Post-U-turn backup disabled.
 // const float POST_UTURN_BACKUP_MM = 18.0;
 // const float POST_UTURN_BACKUP_SPEED = 35.0;
 // const uint32_t POST_UTURN_BACKUP_TIMEOUT_MS = 1000;
-// Distance each wheel travels during 90° turn: (π × WHEEL_BASE) / 4
+// Distance each wheel travels during an in-place 90-degree turn.
 const float TURN_DISTANCE_MM = (3.14159f * WHEEL_BASE_MM) / 4.0f;
 const float UTURN_DISTANCE_MM = 2.0f * TURN_DISTANCE_MM;
 
@@ -117,41 +137,55 @@ enum RobotState {
     STATE_ROUTE_ERROR,
     STATE_WAIT_FAST,
     STATE_FAST_READY,
+    STATE_MODE_DISABLED,
     STATE_REACHED_GOAL       // Robot has reached the target cell — stop!
 };
 
 RobotState currentState = STATE_READING_SENSORS;  // FIX: Start by reading sensors, not moving
 
-void updateStatusLED() {
-    bool finished = currentState == STATE_REACHED_GOAL;
-    bool stopped = currentState == STATE_READING_SENSORS ||
-                   currentState == STATE_SENSOR_STALE_STOP || currentState == STATE_ROUTE_ERROR;
-    bool infinity = stopped && distances[robotX][robotY] == 255;
-    digitalWrite(STATUS_LED_PIN, finished || (infinity && (millis() / 500U) % 2U) ? HIGH : LOW);
-}
-
 // --- Tracking Variables ---
 float distanceTraveledInCell = 0.0;
 uint16_t straightCellsRemaining = 1;
 float straightDistanceTraveled = 0.0f;
+float desiredHeading = 0.0f;
+bool normalSearchRolling = false;
+bool startingCellOffsetPending = true;
 
-bool isFastReturn() { return runMode == MODE_SAME_PATH_RETURN && runPhase == PHASE_RETURN; }
-bool isContinuousRun() { return isFastReturn() || runMode == MODE_FAST_RUN; }
-RouteReplay &activeRoute() { return runMode == MODE_FAST_RUN ? fastRoute : outboundRoute; }
+bool isFastRunMode(RunMode mode) { return mode == MODE_FAST_RUN_52 || mode == MODE_FAST_RUN; }
+bool isFastRunMode() { return isFastRunMode(runMode); }
+bool usesStraightGyroControl() {
+    return runMode == MODE_NORMAL || runMode == MODE_FAST_RUN_52;
+}
+bool isNormalSearch() {
+    return runMode == MODE_NORMAL && runPhase == PHASE_OUTBOUND;
+}
+bool isContinuousRun() { return isFastRunMode(); }
+float sideWallTargetDistanceMM() {
+    return runMode == MODE_FAST_RUN_52
+        ? SWITCH_1_ON_SIDE_WALL_TARGET_DISTANCE_MM
+        : SIDE_WALL_TARGET_DISTANCE_MM;
+}
+
+float activeCellDistanceMM() {
+    return startingCellOffsetPending ? FIRST_CELL_DISTANCE_MM : CELL_SIZE_MM;
+}
+
+float activeCellCompletionDistanceMM() {
+    return activeCellDistanceMM() - CELL_COMPLETION_TOLERANCE_MM;
+}
 
 void recordCellArrival() {
     ExploreReturn_RecordMove(robotX, robotY, robotHeading);
-    if (runMode == MODE_SAME_PATH_RETURN) outboundRoute.recordMove(robotHeading);
-    if (runMode == MODE_FAST_RUN) fastRoute.recordMove(robotHeading);
+    if (isFastRunMode()) fastRoute.recordMove(robotHeading);
     if (robotHeading == DIR_NORTH && robotY < MAZE_SIZE - 1) robotY++;
     else if (robotHeading == DIR_EAST && robotX < MAZE_SIZE - 1) robotX++;
     else if (robotHeading == DIR_SOUTH && robotY > 0) robotY--;
     else if (robotHeading == DIR_WEST && robotX > 0) robotX--;
+    startingCellOffsetPending = false;
 }
 uint32_t lastControlTime = 0;
 uint32_t lastControlSampleTime = 0;
 uint32_t lastToFTime = 0;
-bool goalOLEDDisplayed = false;
 uint32_t lastTimingDebugPrintMs = 0;
 unsigned long stateChangeTime = 0;
 const uint32_t CONTROL_INTERVAL_MS = 1;
@@ -182,6 +216,13 @@ ToFSensorData tofData = {TOF_TIMEOUT_MM, TOF_TIMEOUT_MM, TOF_TIMEOUT_MM, false, 
 // ==========================================
 int32_t turnStartLeftTicks = 0;
 int32_t turnStartRightTicks = 0;
+float turnStartHeading = 0.0f;
+float turnTargetHeading = 0.0f;
+float mazeHeadingReference = 0.0f;
+bool gyroTurnActive = false;
+bool turnIs180Degrees = false;
+bool turnFinalCorrectionActive = false;
+bool gyroSampleValid = true;
 // int32_t backupStartLeftTicks = 0;
 // int32_t backupStartRightTicks = 0;
 // uint32_t backupStartTimeMs = 0;
@@ -197,7 +238,7 @@ const char* getStateLabel() {
         case STATE_MOVING_FORWARD:
             return postTurnForwardMove && distanceTraveledInCell < POST_TURN_ALIGNMENT_DISTANCE_MM
                 ? "ALIGN" : "MOVE";
-        case STATE_READING_SENSORS: return runPhase == PHASE_RETURN ? "RETURN" : "SCAN";
+        case STATE_READING_SENSORS: return "SCAN";
         case STATE_TURNING_LEFT: return "TURN L";
         case STATE_TURNING_RIGHT: return "TURN R";
         case STATE_UTURN_LEFT: return "180 L";
@@ -208,6 +249,7 @@ const char* getStateLabel() {
         case STATE_ROUTE_ERROR: return "ROUTE ERR";
         case STATE_WAIT_FAST: return "NO MAP";
         case STATE_FAST_READY: return "FAST IN 3";
+        case STATE_MODE_DISABLED: return "IDLE";
         case STATE_REACHED_GOAL: return
             (robotX == 0 && robotY == 0 && runPhase == PHASE_FINISHED ? "HOME" : "GOAL");
         default: return "STATE";
@@ -221,23 +263,14 @@ bool isGoalCell(uint8_t x, uint8_t y) {
 
 // Called after arrival as well as after a scan. Never clear maze memory here.
 bool runFinishedAtCurrentCell() {
-    if (runMode == MODE_NORMAL) {
-        if (isGoalCell(robotX, robotY)) { testRunCompleted = true; return true; }
-        return false;
-    }
-    if (runMode == MODE_FAST_RUN) {
+    if (isFastRunMode()) {
         if (isGoalCell(robotX, robotY) && fastRoute.finished()) runPhase = PHASE_FINISHED;
         return runPhase == PHASE_FINISHED;
     }
-    if (runPhase == PHASE_OUTBOUND && isGoalCell(robotX, robotY)) {
-        runPhase = PHASE_RETURN;
-        if (runMode == MODE_SAME_PATH_RETURN) outboundRoute.beginReturn();
-        else ExploreReturn_Begin();
-    }
-    if (runPhase == PHASE_RETURN && robotX == 0 && robotY == 0 &&
-        (runMode != MODE_SAME_PATH_RETURN || outboundRoute.finished())) {
+    if (runMode == MODE_NORMAL && isGoalCell(robotX, robotY)) {
         runPhase = PHASE_FINISHED;
         testRunCompleted = true;
+        return true;
     }
     return runPhase == PHASE_FINISHED;
 }
@@ -284,6 +317,7 @@ void resetMotorState() {
     distanceTraveledInCell = 0.0;
     straightCellsRemaining = 1;
     straightDistanceTraveled = 0.0f;
+    normalSearchRolling = false;
 }
 
 // DIP changes affect only a completed run. Movement and error stops cannot
@@ -295,20 +329,24 @@ bool serviceFastSelection() {
     uint32_t now = millis();
     if (currentState == STATE_FAST_READY) {
         Motors_StopAll();
-        if (selected != MODE_FAST_RUN) {
+        if (selected != pendingFastMode) {
             currentState = STATE_REACHED_GOAL;
-            goalOLEDDisplayed = false;
             fastSelectionArmed = false;
             return true;
         }
         if (now - fastStartTime < FAST_START_DELAY_MS) return true;
-        // Returning home preserves the actual heading. A center-only test (or
-        // completed fast run) requires manual placement at start facing north.
-        if (robotX != 0 || robotY != 0) robotHeading = DIR_NORTH;
-        robotX = robotY = 0;
-        runMode = MODE_FAST_RUN;
+        // The mouse has been manually placed at the start facing maze North.
+        // Preserve the integrated gyro heading and make that physical
+        // orientation the absolute maze-heading reference for this fast run.
+        robotX = 0;
+        robotY = 0;
+        robotHeading = DIR_NORTH;
+        gyroSampleValid = BMI160Gyro_Update();
+        mazeHeadingReference = currentHeading;
+        runMode = pendingFastMode;
         runPhase = PHASE_OUTBOUND;
         resetMotorState();
+        startingCellOffsetPending = true;
         pendingUturnRightTurns = 0;
         postTurnAlignmentPending = postTurnForwardMove = false;
         discardNextToFRead = true;
@@ -316,7 +354,6 @@ bool serviceFastSelection() {
         tofData.lastValidFrontMs = 0;
         lastControlTime = lastControlSampleTime = now;
         lastToFTime = now - TOF_INTERVAL_MS;
-        goalOLEDDisplayed = false;
         currentState = STATE_READING_SENSORS;
         return false;
     }
@@ -325,19 +362,18 @@ bool serviceFastSelection() {
         stoppedDipSince = now;
     }
     if (now - stoppedDipSince < FAST_SELECTION_DEBOUNCE_MS) return false;
-    if (selected != MODE_FAST_RUN) { fastSelectionArmed = true; return false; }
+    if (!isFastRunMode(selected)) { fastSelectionArmed = true; return false; }
     if (!fastSelectionArmed) return false;
     fastSelectionArmed = false;
     bool validPosition = (robotX == 0 && robotY == 0) || isGoalCell(robotX, robotY);
     if (!testRunCompleted || !validPosition || !FastRun_Plan(fastRoute)) {
         currentState = STATE_WAIT_FAST;
-        goalOLEDDisplayed = false;
         return false;
     }
+    pendingFastMode = selected;
     resetMotorState();
     fastStartTime = now;
     currentState = STATE_FAST_READY;
-    OLED_PrintPosition(robotX, robotY, robotHeading, "FAST IN 3", 0, 0, 0);
     return true;
 }
 
@@ -367,7 +403,6 @@ void beginPostUturnBackup() {
 float calculateForwardProfileSpeedMMps(float distanceMM, float accelerationStartMM = 0.0f,
                                       float totalDistanceMM = CELL_COMPLETION_DISTANCE_MM) {
     float remainingMM = totalDistanceMM - distanceMM;
-
     float accelRatio = constrain((distanceMM - accelerationStartMM) / ACCEL_DISTANCE_MM, 0.0f, 1.0f);
     float brakeRatio = constrain(remainingMM / BRAKE_DISTANCE_MM, 0.0f, 1.0f);
     float profileRatio = min(accelRatio, brakeRatio);
@@ -424,7 +459,121 @@ bool isDeadEnd(const ToFSensorData &data) {
            data.rightMM < SIDE_WALL_DETECT_THRESHOLD_MM;
 }
 
-void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
+float mazeHeadingDegrees(uint8_t heading) {
+    switch (heading) {
+        case DIR_EAST: return MAZE_HEADING_EAST_DEG;
+        case DIR_SOUTH: return MAZE_HEADING_SOUTH_DEG;
+        case DIR_WEST: return MAZE_HEADING_WEST_DEG;
+        default: return MAZE_HEADING_NORTH_DEG;
+    }
+}
+
+float normalizeHeadingErrorDegrees(float error) {
+    error = fmodf(error, 360.0f);
+    if (error > 180.0f) error -= 360.0f;
+    if (error < -180.0f) error += 360.0f;
+    return error;
+}
+
+void beginMazeHeadingTurn(uint8_t targetMazeHeading, RobotState turnState,
+                          bool is180Degrees) {
+    turnStartLeftTicks = Encoder_GetLeftTicks();
+    turnStartRightTicks = Encoder_GetRightTicks();
+    gyroTurnActive = true;
+    turnIs180Degrees = is180Degrees;
+    turnFinalCorrectionActive = false;
+
+    gyroSampleValid = BMI160Gyro_Update();
+    turnStartHeading = currentHeading;
+    turnTargetHeading = mazeHeadingReference + mazeHeadingDegrees(targetMazeHeading);
+    currentState = turnState;
+}
+
+void begin90DegreeTurn(bool turnLeft, uint8_t targetMazeHeading) {
+    beginMazeHeadingTurn(targetMazeHeading,
+                         turnLeft ? STATE_TURNING_LEFT : STATE_TURNING_RIGHT,
+                         false);
+}
+
+void begin180DegreeTurn(bool turnLeft) {
+    const uint8_t targetMazeHeading = (robotHeading + 2) % 4;
+    beginMazeHeadingTurn(targetMazeHeading,
+                         turnLeft ? STATE_UTURN_LEFT : STATE_UTURN_RIGHT,
+                         true);
+}
+
+bool serviceGyroTurn(bool turnLeft, float encoderDistanceMM) {
+    float headingError = normalizeHeadingErrorDegrees(
+        turnTargetHeading - currentHeading);
+
+    // At exactly 180 degrees either normalized sign is valid. Keep the chosen
+    // dead-end direction until the remaining error is under 90 degrees, then
+    // allow the PD controller to reverse gently if the target is overshot.
+    if (turnIs180Degrees && fabsf(headingError) > 90.0f) {
+        if (turnLeft && headingError > 0.0f) headingError -= 360.0f;
+        if (!turnLeft && headingError < 0.0f) headingError += 360.0f;
+    }
+    if ((turnLeft && headingError > 0.0f) ||
+        (!turnLeft && headingError < 0.0f)) {
+        turnFinalCorrectionActive = true;
+    }
+    const bool angleReached = fabsf(headingError) <= TURN_ANGLE_TOLERANCE_DEG;
+    const bool rotationSettled = fabsf(correctedGyroZ) <= TURN_SETTLE_RATE_DPS;
+
+    const int32_t leftTicksTurned = abs(Encoder_GetLeftTicks() - turnStartLeftTicks);
+    const int32_t rightTicksTurned = abs(Encoder_GetRightTicks() - turnStartRightTicks);
+    const float leftEncoderDistanceMM =
+        leftTicksTurned * WHEEL_CIRC_MM / TICKS_PER_REV_LEFT;
+    const float rightEncoderDistanceMM =
+        rightTicksTurned * WHEEL_CIRC_MM / TICKS_PER_REV_RIGHT;
+    const float encoderSafetyDistanceMM =
+        encoderDistanceMM * TURN_ENCODER_SAFETY_FACTOR;
+    const bool encoderSafetyExceeded =
+        leftEncoderDistanceMM > encoderSafetyDistanceMM ||
+        rightEncoderDistanceMM > encoderSafetyDistanceMM;
+
+    if (!gyroSampleValid || encoderSafetyExceeded) {
+        // Encoders are not used to shape or complete a turn. They only stop an
+        // implausibly long rotation if the primary gyro feedback cannot do so.
+        Motors_StopAll();
+        return false;
+    }
+
+    // Completion requires both position and rate. Brake inside the angle
+    // window while residual angular velocity settles instead of latching on a
+    // crossing or driving a needless minimum-PWM correction.
+    if (angleReached) {
+        Motors_StopAll();
+        return rotationSettled;
+    }
+
+    float turnCommand = TURN_KP * headingError - TURN_KD * correctedGyroZ;
+    if (fabsf(turnCommand) < 0.001f) {
+        turnCommand = headingError;
+    }
+
+    // Any reversal against the originally requested turn direction is a final
+    // braking/correction action, so cap it at the minimum usable motor PWM.
+    const bool reverseCorrection = turnLeft
+        ? turnCommand > 0.0f
+        : turnCommand < 0.0f;
+    const float commandLimit = (turnFinalCorrectionActive || reverseCorrection)
+        ? MIN_TURN_PWM
+        : MAX_TURN_PWM;
+    const float commandMagnitude = constrain(
+        fabsf(turnCommand), MIN_TURN_PWM, commandLimit);
+    const int16_t signedTurnPwm = static_cast<int16_t>(
+        turnCommand > 0.0f ? commandMagnitude : -commandMagnitude);
+
+    // Positive heading command is a right turn: left wheel forward and right
+    // wheel backward. Both wheels always receive the same controlled magnitude.
+    Motor_SetLeftSpeed(signedTurnPwm);
+    Motor_SetRightSpeed(-signedTurnPwm);
+    return false;
+}
+
+void makeNavigationDecision(uint8_t nextX, uint8_t nextY,
+                            const ToFSensorData &navigationToF = tofData) {
     // Determine which direction nextCell is relative to current position
     uint8_t targetHeading = DIR_NORTH;  // Default
     
@@ -448,15 +597,13 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
     // Calculate turns needed to face target heading
     uint8_t headingDiff = (targetHeading - robotHeading + 4) % 4;
 
-    if (headingDiff == 2 && isDeadEnd(tofData)) {
+    if (headingDiff == 2 && isDeadEnd(navigationToF)) {
         // Choose once from the calibrated side clearances. Ties turn right.
-        bool turnLeft = tofData.leftMM > tofData.rightMM;
+        bool turnLeft = navigationToF.leftMM > navigationToF.rightMM;
         pendingUturnRightTurns = 0;
         resetMotorState();
         delay(200);
-        turnStartLeftTicks = Encoder_GetLeftTicks();
-        turnStartRightTicks = Encoder_GetRightTicks();
-        currentState = turnLeft ? STATE_UTURN_LEFT : STATE_UTURN_RIGHT;
+        begin180DegreeTurn(turnLeft);
         return;
     }
     
@@ -467,30 +614,27 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
         postTurnForwardMove = postTurnAlignmentPending;
         postTurnAlignmentPending = false;
         if (isContinuousRun()) {
-            straightCellsRemaining = activeRoute().straightCells(robotX, robotY, robotHeading);
+            straightCellsRemaining = fastRoute.straightCells(robotX, robotY, robotHeading);
             if (straightCellsRemaining == 0) {
                 currentState = STATE_ROUTE_ERROR;
                 return;
             }
         }
+        desiredHeading = currentHeading;
         currentState = STATE_MOVING_FORWARD;
     }
     else if (headingDiff == 1) {
         // Need to turn RIGHT 90°
         resetMotorState();
         delay(200);  // Let robot settle before turning
-        currentState = STATE_TURNING_RIGHT;
-        turnStartLeftTicks = Encoder_GetLeftTicks();
-        turnStartRightTicks = Encoder_GetRightTicks();
+        begin90DegreeTurn(false, targetHeading);
     }
     else if (headingDiff == 3) {
         pendingUturnRightTurns = 0;
         // Need to turn LEFT 90°
         resetMotorState();
         delay(200);  // Let robot settle before turning
-        currentState = STATE_TURNING_LEFT;
-        turnStartLeftTicks = Encoder_GetLeftTicks();
-        turnStartRightTicks = Encoder_GetRightTicks();
+        begin90DegreeTurn(true, targetHeading);
     }
     else if (headingDiff == 2) {
         pendingUturnRightTurns = 2;
@@ -499,18 +643,59 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY) {
         // and trigger another right turn to complete the 180°
         resetMotorState();
         delay(200);  // Let robot settle before turning
-        currentState = STATE_TURNING_RIGHT;
-        turnStartLeftTicks = Encoder_GetLeftTicks();
-        turnStartRightTicks = Encoder_GetRightTicks();
+        begin90DegreeTurn(false, (robotHeading + 1) % 4);
     }
 }
 
 // ==========================================
 // 🚀 SETUP
 // ==========================================
+// Handle a full cell crossing during normal search. Straight decisions keep
+// motor output, controller history and encoder references continuous.
+bool processNormalSearchCellBoundary(float completedCellDistanceMM) {
+    recordCellArrival();
+    bool runFinished = runFinishedAtCurrentCell();
+    if (runFinished) Motors_StopAll();
+
+    ToFSensorData navigationToF = tofData;
+    navigationToF.frontValid = true;
+    updateFloodFillMap(navigationToF);
+
+    if (runFinished) {
+        resetMotorState();
+        currentState = STATE_REACHED_GOAL;
+        return false;
+    }
+
+    // Preserve the normal search through the center-cell arrival, then stop
+    // there so the saved outbound route can take over for the return.
+    uint8_t nextX = robotX;
+    uint8_t nextY = robotY;
+    if (!FloodFill_GetNextCell(robotX, robotY, nextX, nextY)) {
+        resetMotorState();
+        currentState = STATE_ROUTE_ERROR;
+        return false;
+    }
+
+    bool continueStraight =
+        (robotHeading == DIR_NORTH && nextX == robotX && nextY == robotY + 1) ||
+        (robotHeading == DIR_EAST  && nextX == robotX + 1 && nextY == robotY) ||
+        (robotHeading == DIR_SOUTH && nextX == robotX && nextY + 1 == robotY) ||
+        (robotHeading == DIR_WEST  && nextX + 1 == robotX && nextY == robotY);
+
+    if (continueStraight) {
+        distanceTraveledInCell -= completedCellDistanceMM;
+        postTurnForwardMove = false;
+        pendingUturnRightTurns = 0;
+        normalSearchRolling = true;
+        return true;
+    }
+
+    makeNavigationDecision(nextX, nextY, navigationToF);
+    return false;
+}
+
 void setup() {
-    pinMode(STATUS_LED_PIN, OUTPUT);
-    digitalWrite(STATUS_LED_PIN, LOW);
     delay(500);
 
 #if ENABLE_TIMING_DEBUG
@@ -519,8 +704,18 @@ void setup() {
     
     Motors_Init();
     Encoders_Init();
-    OLED_Init();
     ToF_Init();
+    if (!BMI160Gyro_Init()) {
+        // A standalone 90-degree turn cannot safely complete without its primary
+        // angle sensor. Keep the drivetrain braked if the BMI160 is unavailable.
+        Motors_StopAll();
+        while (true) {
+            delay(1000);
+        }
+    }
+    // BMI160Gyro_Init() establishes the startup orientation. All maze-cardinal
+    // 90-degree targets remain referenced to this heading for the whole run.
+    mazeHeadingReference = currentHeading;
 
     PID_Init(&leftPID, Kp, Ki, Kd);
     PID_Init(&rightPID, Kp, Ki, Kd);
@@ -529,13 +724,13 @@ void setup() {
     // Initialize Flood Fill Algorithm
     FloodFill_Init();
     ExploreReturn_Init();
-    outboundRoute.reset();
     fastRoute.reset();
     testRunCompleted = fastSelectionArmed = false;
-    stoppedDipCandidate = MODE_FAST_RUN;
     stoppedDipSince = millis();
     runPhase = PHASE_OUTBOUND;
     readRunMode();
+    stoppedDipCandidate = runMode;
+    pendingFastMode = isFastRunMode() ? runMode : MODE_FAST_RUN;
     robotX = 0;  // Starting position
     robotY = 0;
     robotHeading = DIR_NORTH;  // Facing north
@@ -545,23 +740,32 @@ void setup() {
     delay(3000);
 
     resetMotorState();
+    startingCellOffsetPending = true;
     lastControlTime = millis();
     lastControlSampleTime = lastControlTime;
     lastToFTime = lastControlTime - TOF_INTERVAL_MS;
-    goalOLEDDisplayed = false;
     lastTimingDebugPrintMs = lastControlTime;
     // Start in STATE_READING_SENSORS so the robot makes its first navigation decision
     currentState = STATE_READING_SENSORS;
-    if (runMode == MODE_FAST_RUN) currentState = STATE_WAIT_FAST;
+    if (isFastRunMode()) currentState = STATE_WAIT_FAST;
+    if (runMode == MODE_NONE) currentState = STATE_MODE_DISABLED;
 }
 
 // ==========================================
 // ♾️ MAIN LOOP
 // ==========================================
 void loop() {
-    updateStatusLED();  // Non-blocking: 1000 ms HIGH / 1000 ms LOW at infinity.
+    if (currentState == STATE_MODE_DISABLED) {
+        Motors_StopAll();
+        return;
+    }
+
+    // Track heading continuously at the BMI160's configured 100 Hz ODR. This is
+    // observation only outside standalone 90-degree turns.
+    gyroSampleValid = BMI160Gyro_Update();
+
     if (serviceFastSelection()) return;
-    if ((runMode == MODE_SAME_PATH_RETURN || runMode == MODE_FAST_RUN) && !activeRoute().healthy()) {
+    if (isFastRunMode() && !fastRoute.healthy()) {
         currentState = STATE_ROUTE_ERROR;
         Motors_StopAll();
         return;
@@ -619,17 +823,21 @@ void loop() {
             float mmMoved = (mmMovedLeft + mmMovedRight) / 2.0;
             
             // FIXED: Removed abs(). 
-            // If the PID causes the wheels to vibrate backward slightly, abs() will falsely add that 
-            // as forward progress, causing the robot to think it reached 180mm way too early.
+            // If the PID causes the wheels to vibrate backward slightly, abs() will falsely add that
+            // as forward progress, causing an early cell-boundary detection.
             distanceTraveledInCell += mmMoved;
             straightDistanceTraveled += mmMoved;
 
-            // Pass intermediate cells at the full 180 mm pitch without resetting
+            // Apply the rear-wall axle offset once, then use the normal cell
+            // pitch for every later intermediate cell without resetting
             // encoders, PWM or PID. Retain overshoot from this control sample.
-            while (isContinuousRun() && straightCellsRemaining > 1 && distanceTraveledInCell >= CELL_SIZE_MM) {
+            float cellDistanceMM = activeCellDistanceMM();
+            while (isContinuousRun() && straightCellsRemaining > 1 &&
+                   distanceTraveledInCell >= cellDistanceMM) {
                 recordCellArrival();
                 --straightCellsRemaining;
-                distanceTraveledInCell -= CELL_SIZE_MM;
+                distanceTraveledInCell -= cellDistanceMM;
+                cellDistanceMM = activeCellDistanceMM();
             }
 
             bool frontToFRecent = tofData.lastValidFrontMs != 0 &&
@@ -640,12 +848,13 @@ void loop() {
                 // An unexpected stop mid-segment cannot safely restart from a
                 // cell center. Hold until reset rather than lose partial travel.
                 if (isContinuousRun() && (straightCellsRemaining > 1 ||
-                    distanceTraveledInCell < CELL_SIZE_MM * EMERGENCY_CELL_COUNT_RATIO)) {
+                    distanceTraveledInCell < activeCellDistanceMM() * EMERGENCY_CELL_COUNT_RATIO)) {
                     resetMotorState();
                     currentState = STATE_ROUTE_ERROR;
                     return;
                 }
-                if (distanceTraveledInCell >= CELL_SIZE_MM * EMERGENCY_CELL_COUNT_RATIO) {
+                if (distanceTraveledInCell >=
+                    activeCellDistanceMM() * EMERGENCY_CELL_COUNT_RATIO) {
                     recordCellArrival();
                 }
 
@@ -668,7 +877,14 @@ void loop() {
                 return;
             }
 
-            if (straightCellsRemaining == 1 && distanceTraveledInCell >= CELL_COMPLETION_DISTANCE_MM) {
+            const float currentCellDistanceMM = activeCellDistanceMM();
+            if (isNormalSearch() && distanceTraveledInCell >= currentCellDistanceMM) {
+                if (!processNormalSearchCellBoundary(currentCellDistanceMM)) {
+                    recordMotorControlExecutionTime(controlStartUs);
+                    return;
+                }
+            } else if (!isNormalSearch() && straightCellsRemaining == 1 &&
+                       distanceTraveledInCell >= activeCellCompletionDistanceMM()) {
                 recordCellArrival();
                 
                 resetMotorState();
@@ -679,7 +895,9 @@ void loop() {
                 } else {
                     currentState = STATE_READING_SENSORS;
                 }
-            } else {
+            }
+
+            if (currentState == STATE_MOVING_FORWARD) {
                 float lateralRight = tofData.rightMM;
                 float lateralLeft = tofData.leftMM;
                 bool leftSideValid = tofData.leftValid &&
@@ -695,17 +913,29 @@ void loop() {
                 // Give the existing wall controller a slow entry after a turn, then
                 // accelerate over the next 30 mm. Braking still uses actual cell progress.
                 float profileDistance = isContinuousRun() ? straightDistanceTraveled : distanceTraveledInCell;
-                float profileEnd = profileDistance + (straightCellsRemaining - 1) * CELL_SIZE_MM +
-                    CELL_COMPLETION_DISTANCE_MM - distanceTraveledInCell;
-                float desiredSpeedMMps = calculateForwardProfileSpeedMMps(profileDistance,
-                    postTurnForwardMove ? POST_TURN_ALIGNMENT_DISTANCE_MM : 0.0f, profileEnd);
+                float profileEnd = profileDistance + activeCellDistanceMM() +
+                    (straightCellsRemaining - 1) * CELL_SIZE_MM -
+                    CELL_COMPLETION_TOLERANCE_MM - distanceTraveledInCell;
                 // Front-wall slowdown works independently of encoder cell completion.
                 float frontApproachScale = FrontApproachScale(tofData.frontMM,
                     EMERGENCY_FRONT_STOP_DISTANCE_MM, FRONT_SLOWDOWN_DISTANCE_MM);
+                float desiredSpeedMMps = calculateForwardProfileSpeedMMps(profileDistance,
+                    postTurnForwardMove ? POST_TURN_ALIGNMENT_DISTANCE_MM : 0.0f, profileEnd);
                 float frontSpeedLimitMMps = minimumProfileSpeedMMps +
                     (targetSpeedMMps - minimumProfileSpeedMMps) * frontApproachScale;
                 desiredSpeedMMps = min(desiredSpeedMMps, frontSpeedLimitMMps);
-                float feedForwardPwm = calculateForwardFeedForwardPwm(desiredSpeedMMps);
+                bool smoothRollingBoundary = isNormalSearch() && normalSearchRolling &&
+                                             frontApproachScale >= 1.0f;
+                float feedForwardPwm;
+                if (smoothRollingBoundary) {
+                    float rollingSpeedRatio = (desiredSpeedMMps - minimumProfileSpeedMMps) /
+                                              (targetSpeedMMps - minimumProfileSpeedMMps);
+                    rollingSpeedRatio = constrain(rollingSpeedRatio, 0.0f, 1.0f);
+                    feedForwardPwm = normalSearchBoundaryPwm +
+                        (targetForwardPwm - normalSearchBoundaryPwm) * rollingSpeedRatio;
+                } else {
+                    feedForwardPwm = calculateForwardFeedForwardPwm(desiredSpeedMMps);
+                }
 
                 // PID is a direct trim in PWM units. Accumulating it here causes stick-slip oscillation.
                 float speedPidTrimL = PID_Calculate(&leftPID, desiredSpeedMMps, speedLeftMMps);
@@ -717,18 +947,30 @@ void loop() {
                 float encoderCorrection = straightEncoderKp * (speedLeftMMps - speedRightMMps);
                 
                 float wallCorrection = 0.0f;
+                float sideWallTargetMM = sideWallTargetDistanceMM();
                 if (leftWall && rightWall) {
                     wallCorrection = WallPID_CalculateFromError((lateralLeft - lateralRight) / 2.0f);
                 } else if (leftWall) {
-                    wallCorrection = WallPID_CalculateFromError(lateralLeft - SIDE_WALL_TARGET_DISTANCE_MM);
+                    wallCorrection = WallPID_CalculateFromError(lateralLeft - sideWallTargetMM);
                 } else if (rightWall) {
-                    wallCorrection = WallPID_CalculateFromError(SIDE_WALL_TARGET_DISTANCE_MM - lateralRight);
+                    wallCorrection = WallPID_CalculateFromError(sideWallTargetMM - lateralRight);
                 } else {
                     WallPID_Reset();
                 }
 
-                float requestedPwmL = feedForwardPwm + speedPidTrimL - (encoderCorrection + wallCorrection);
-                float requestedPwmR = feedForwardPwm + speedPidTrimR + (encoderCorrection + wallCorrection);
+                // currentHeading and correctedGyroZ were cached by the scheduled
+                // BMI160 update at the top of loop(); do not read the gyro here.
+                float gyroCorrection = 0.0f;
+                if (usesStraightGyroControl()) {
+                    float headingError = desiredHeading - currentHeading;
+                    gyroCorrection = headingKp * headingError - headingKd * correctedGyroZ;
+                }
+
+                // Positive BMI160 heading is a right turn, opposite the existing
+                // positive wall/encoder steering correction, so subtract it here.
+                float steeringCorrection = encoderCorrection + wallCorrection - gyroCorrection;
+                float requestedPwmL = feedForwardPwm + speedPidTrimL - steeringCorrection;
+                float requestedPwmR = feedForwardPwm + speedPidTrimR + steeringCorrection;
                 requestedPwmL = constrain(requestedPwmL, minMovingPwmLeft, 255.0f);
                 requestedPwmR = constrain(requestedPwmR, minMovingPwmRight, 255.0f);
 
@@ -758,9 +1000,7 @@ void loop() {
 
     if (currentState == STATE_SENSOR_STALE_STOP) {
         Motors_StopAll();
-        bool frontToFRecovered = tofData.frontValid &&
-                                 tofData.frontMM < TOF_TIMEOUT_MM &&
-                                 tofData.lastValidFrontMs != 0 &&
+        bool frontToFRecovered = tofData.lastValidFrontMs != 0 &&
                                  (currentMillis - tofData.lastValidFrontMs <= FRONT_TOF_STALE_TIMEOUT_MS);
         if (frontToFRecovered) {
             currentState = STATE_READING_SENSORS;
@@ -792,16 +1032,18 @@ void loop() {
 
     if (currentState == STATE_READING_SENSORS) {
         Motors_StopAll();
-        bool frontToFReady = tofData.frontValid &&
-                             tofData.frontMM < TOF_TIMEOUT_MM &&
-                             tofData.lastValidFrontMs != 0 &&
+        bool frontToFReady = tofData.lastValidFrontMs != 0 &&
                              (currentMillis - tofData.lastValidFrontMs <= FRONT_TOF_STALE_TIMEOUT_MS);
         if (!frontToFReady) {
             printTimingDiagnostics(currentMillis);
             return;
         }
-        // Use the latest cached ToF measurements. Blocking I2C reads run only in the 20 ms ToF scheduler above.
-        updateFloodFillMap(tofData);
+        // A transient failed read must not stall at a cell boundary. frontMM keeps
+        // the last successful value, which is safe to reuse only inside the same
+        // 200 ms freshness window. Turns clear the timestamp before rescanning.
+        ToFSensorData navigationToF = tofData;
+        navigationToF.frontValid = true;
+        updateFloodFillMap(navigationToF);
         
         // FIX: Check goal AFTER updating walls (in case we started on the goal)
         if (runFinishedAtCurrentCell()) {
@@ -814,25 +1056,17 @@ void loop() {
         uint8_t nextX = robotX;
         uint8_t nextY = robotY;
         
-        bool hasNextCell = runMode == MODE_FAST_RUN
+        bool hasNextCell = isFastRunMode()
             ? fastRoute.nextCell(robotX, robotY, nextX, nextY)
-            : runPhase == PHASE_RETURN
-            ? (runMode == MODE_SAME_PATH_RETURN
-                ? outboundRoute.nextCell(robotX, robotY, nextX, nextY)
-                : ExploreReturn_GetNextCell(robotX, robotY, nextX, nextY))
             : FloodFill_GetNextCell(robotX, robotY, nextX, nextY);
-        if ((runMode == MODE_SAME_PATH_RETURN || runMode == MODE_FAST_RUN) && !activeRoute().healthy()) hasNextCell = false;
+        if (isFastRunMode() && !fastRoute.healthy()) hasNextCell = false;
         if (hasNextCell) {
-            // Display visual maze on OLED
-            //OLED_PrintMaze(robotX, robotY, robotHeading);
-            
             // Make navigation decision based on flood fill target
-            makeNavigationDecision(nextX, nextY);
+            makeNavigationDecision(nextX, nextY, navigationToF);
         } else {
             // No valid neighbor found — robot is stuck (shouldn't happen in a valid maze)
             // Stay in place and display error
             resetMotorState();
-            //OLED_PrintMaze(robotX, robotY, robotHeading);
         }
         
         stateChangeTime = millis();
@@ -844,21 +1078,8 @@ void loop() {
     if (currentState == STATE_TURNING_RIGHT) {
         // Execute 90-degree right turn
         // Left motor forward, right motor backward
-        
-        // Check if turn is complete using encoder ticks
-        int32_t currentLeftTicks = Encoder_GetLeftTicks();
-        int32_t currentRightTicks = Encoder_GetRightTicks();
-        
-        int32_t leftTicksTurned = abs(currentLeftTicks - turnStartLeftTicks);
-        int32_t rightTicksTurned = abs(currentRightTicks - turnStartRightTicks);
-        
-        bool leftTurnDone = leftTicksTurned * WHEEL_CIRC_MM / TICKS_PER_REV_LEFT >= TURN_DISTANCE_MM;
-        bool rightTurnDone = rightTicksTurned * WHEEL_CIRC_MM / TICKS_PER_REV_RIGHT >= TURN_DISTANCE_MM;
-        // Brake a wheel once it reaches its target; let the other finish its own travel.
-        Motor_SetLeftSpeed(leftTurnDone ? 0 : (int16_t)TURN_SPEED);
-        Motor_SetRightSpeed(rightTurnDone ? 0 : -(int16_t)TURN_SPEED);
 
-        if (leftTurnDone && rightTurnDone) {
+        if (serviceGyroTurn(false, TURN_DISTANCE_MM)) {
             // Update heading: right turn = +1
             robotHeading = (robotHeading + 1) % 4;
 
@@ -866,6 +1087,9 @@ void loop() {
                 pendingUturnRightTurns--;
             }
 
+            gyroTurnActive = false;
+            turnIs180Degrees = false;
+            turnFinalCorrectionActive = false;
             resetMotorState();
             preparePostTurnAlignment();
             // Backup disabled after the U-turn; stay stopped for a fresh scan.
@@ -880,23 +1104,14 @@ void loop() {
     if (currentState == STATE_TURNING_LEFT) {
         // Execute 90-degree left turn
         // Left motor backward, right motor forward
-        
-        // Check if turn is complete using encoder ticks
-        int32_t currentLeftTicks = Encoder_GetLeftTicks();
-        int32_t currentRightTicks = Encoder_GetRightTicks();
-        
-        int32_t leftTicksTurned = abs(currentLeftTicks - turnStartLeftTicks);
-        int32_t rightTicksTurned = abs(currentRightTicks - turnStartRightTicks);
-        
-        bool leftTurnDone = leftTicksTurned * WHEEL_CIRC_MM / TICKS_PER_REV_LEFT >= TURN_DISTANCE_MM;
-        bool rightTurnDone = rightTicksTurned * WHEEL_CIRC_MM / TICKS_PER_REV_RIGHT >= TURN_DISTANCE_MM;
-        Motor_SetLeftSpeed(leftTurnDone ? 0 : -(int16_t)TURN_SPEED);
-        Motor_SetRightSpeed(rightTurnDone ? 0 : (int16_t)TURN_SPEED);
 
-        if (leftTurnDone && rightTurnDone) {
+        if (serviceGyroTurn(true, TURN_DISTANCE_MM)) {
             // Update heading: left turn = -1 (equivalent to +3 mod 4)
             robotHeading = (robotHeading + 3) % 4;
             
+            gyroTurnActive = false;
+            turnIs180Degrees = false;
+            turnFinalCorrectionActive = false;
             resetMotorState();
             preparePostTurnAlignment();
             currentState = STATE_READING_SENSORS;
@@ -911,17 +1126,12 @@ void loop() {
     // ==========================================
     if (currentState == STATE_UTURN_LEFT || currentState == STATE_UTURN_RIGHT) {
         bool turnLeft = currentState == STATE_UTURN_LEFT;
-        int32_t leftTicksTurned = abs(Encoder_GetLeftTicks() - turnStartLeftTicks);
-        int32_t rightTicksTurned = abs(Encoder_GetRightTicks() - turnStartRightTicks);
-        bool leftTurnDone = leftTicksTurned * WHEEL_CIRC_MM / TICKS_PER_REV_LEFT >= UTURN_DISTANCE_MM;
-        bool rightTurnDone = rightTicksTurned * WHEEL_CIRC_MM / TICKS_PER_REV_RIGHT >= UTURN_DISTANCE_MM;
-
-        Motor_SetLeftSpeed(leftTurnDone ? 0 : (int16_t)(turnLeft ? -TURN_SPEED : TURN_SPEED));
-        Motor_SetRightSpeed(rightTurnDone ? 0 : (int16_t)(turnLeft ? TURN_SPEED : -TURN_SPEED));
-
-        if (leftTurnDone && rightTurnDone) {
+        if (serviceGyroTurn(turnLeft, UTURN_DISTANCE_MM)) {
             // Update heading only after the full rotation; no scan or reset at 90 degrees.
             robotHeading = (robotHeading + 2) % 4;
+            gyroTurnActive = false;
+            turnIs180Degrees = false;
+            turnFinalCorrectionActive = false;
             resetMotorState();
             preparePostTurnAlignment();
             // Backup disabled after the U-turn; stay stopped for a fresh scan.
@@ -967,14 +1177,6 @@ void loop() {
         // Do nothing — robot stays stopped at the goal
     }
 
-    // ==========================================
-    // OLED updates once at the goal to avoid blocking control during movement.
-    // ==========================================
     printTimingDiagnostics(currentMillis);
 
-    if ((currentState == STATE_REACHED_GOAL || currentState == STATE_WAIT_FAST) && !goalOLEDDisplayed) {
-        OLED_PrintPosition(robotX, robotY, robotHeading, getStateLabel(),
-                           distanceTraveledInCell, prevLeftTicks, prevRightTicks);
-        goalOLEDDisplayed = true;
-    }
 }

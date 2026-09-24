@@ -5,6 +5,8 @@
 
 // Function prototypes
 void OLED_Init();
+void OLED_PrintFrontStatus(uint8_t robotX, uint8_t robotY, const char* status,
+                          uint16_t frontMM, bool frontValid, bool frontRecent);
 void OLED_PrintPIDTelemetry(float Kp, float Kd, float targetSpeedMMps, float speedLeftMMps, float speedRightMMps, float currentPwmL, float currentPwmR, float distance, bool isMoving);
 void OLED_PrintStateTelemetry(const char* title, float progress, float target, float speedLeftMMps, float speedRightMMps);
 void OLED_PrintToFTelemetry(uint16_t front, uint16_t left, uint16_t right);
