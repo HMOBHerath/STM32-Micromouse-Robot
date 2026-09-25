@@ -276,6 +276,138 @@ static void testFastModeSelection() {
         }
     }
 
+    // A failed fast run must see a stable non-fast selection before the same
+    // fast mode can be selected again. The restart reset still happens only
+    // after the existing three-second countdown.
+    for (RunMode fastMode : {MODE_FAST_RUN_52, MODE_FAST_RUN}) {
+        startTurn(true);
+        memset(walls, 0, sizeof(walls));
+        ExploreReturn_Init();
+        for (uint8_t y = 0; y < GOAL_MIN_COORD; ++y) ExploreReturn_RecordMove(0, y, DIR_NORTH);
+        for (uint8_t x = 0; x < GOAL_MIN_COORD; ++x) ExploreReturn_RecordMove(x, GOAL_MIN_COORD, DIR_EAST);
+        memset(exploredPassages, 0, sizeof(exploredPassages));
+        uint8_t savedWalls[MAZE_SIZE][MAZE_SIZE];
+        uint8_t savedExplored[MAZE_SIZE][MAZE_SIZE];
+        uint8_t savedOpen[MAZE_SIZE][MAZE_SIZE];
+        memcpy(savedWalls, walls, sizeof(savedWalls));
+        memcpy(savedExplored, exploredPassages, sizeof(savedExplored));
+        memcpy(savedOpen, knownOpenPassages, sizeof(savedOpen));
+        runMode = fastMode;
+        runPhase = PHASE_OUTBOUND;
+        currentState = STATE_ROUTE_ERROR;
+        testRunCompleted = true;
+        fastRoute.reset();
+        fastRoute.recordMove(255);
+        assert(!fastRoute.healthy());
+        robotX = 3;
+        robotY = 4;
+        robotHeading = DIR_WEST;
+        startingCellOffsetPending = false;
+        fastSelectionArmed = false;
+        testDip1 = (fastMode & 1) ? LOW : HIGH;
+        testDip2 = (fastMode & 2) ? LOW : HIGH;
+        stoppedDipCandidate = fastMode;
+        stoppedDipSince = testNow - FAST_SELECTION_DEBOUNCE_MS;
+
+        assert(!serviceFastSelection());
+        assert(currentState == STATE_ROUTE_ERROR);
+
+        testDip1 = testDip2 = LOW; // Switch away to the unused ON/ON position.
+        assert(!serviceFastSelection());
+        assert(fastSelectionArmed && currentState == STATE_ROUTE_ERROR);
+        testNow += FAST_SELECTION_DEBOUNCE_MS;
+        assert(!serviceFastSelection());
+        assert(fastSelectionArmed && currentState == STATE_ROUTE_ERROR);
+
+        testDip1 = (fastMode & 1) ? LOW : HIGH;
+        testDip2 = (fastMode & 2) ? LOW : HIGH;
+        assert(!serviceFastSelection());
+        testNow += FAST_SELECTION_DEBOUNCE_MS;
+        assert(serviceFastSelection() && currentState == STATE_FAST_READY);
+        assert(robotX == 0 && robotY == 0 && robotHeading == DIR_NORTH);
+        assert(startingCellOffsetPending);
+
+        testNow += FAST_START_DELAY_MS - 1;
+        assert(serviceFastSelection() && currentState == STATE_FAST_READY);
+        currentHeading = fastMode == MODE_FAST_RUN_52 ? 73.0f : -42.0f;
+        const float retryPhysicalHeading = currentHeading;
+        const int gyroUpdatesBeforeRetry = testGyroUpdates;
+        ++testNow;
+        assert(!serviceFastSelection());
+        assert(runMode == fastMode && currentState == STATE_READING_SENSORS);
+        assert(robotX == 0 && robotY == 0 && robotHeading == DIR_NORTH);
+        assert(startingCellOffsetPending);
+        assert(testGyroUpdates == gyroUpdatesBeforeRetry + 1);
+        assert(currentHeading == retryPhysicalHeading);
+        assert(mazeHeadingReference == retryPhysicalHeading);
+        assert(fastRoute.healthy());
+        const int wallScansBeforeFastScan = testWallScans;
+        const ToFSensorData fastScan = {10, 10, 10, true, true, true, 0, 0, 0, testNow};
+        updateFloodFillMap(fastScan);
+        assert(testWallScans == wallScansBeforeFastScan);
+        assert(memcmp(savedWalls, walls, sizeof(savedWalls)) == 0);
+        assert(memcmp(savedExplored, exploredPassages, sizeof(savedExplored)) == 0);
+        assert(memcmp(savedOpen, knownOpenPassages, sizeof(savedOpen)) == 0);
+        uint8_t nx, ny;
+        assert(fastRoute.nextCell(0, 0, nx, ny) && nx == 0 && ny == 1);
+        recordCellArrival();
+        assert(robotX == 0 && robotY == 1);
+        assert(memcmp(savedWalls, walls, sizeof(savedWalls)) == 0);
+        assert(memcmp(savedExplored, exploredPassages, sizeof(savedExplored)) == 0);
+        assert(memcmp(savedOpen, knownOpenPassages, sizeof(savedOpen)) == 0);
+    }
+
+    // A fast run stuck in SCAN can be deliberately aborted with a non-fast
+    // selection, then replanned from the preserved map like ROUTE ERR.
+    for (RunMode fastMode : {MODE_FAST_RUN_52, MODE_FAST_RUN}) {
+        startTurn(true);
+        memset(walls, 0, sizeof(walls));
+        ExploreReturn_Init();
+        for (uint8_t y = 0; y < GOAL_MIN_COORD; ++y)
+            ExploreReturn_RecordMove(0, y, DIR_NORTH);
+        for (uint8_t x = 0; x < GOAL_MIN_COORD; ++x)
+            ExploreReturn_RecordMove(x, GOAL_MIN_COORD, DIR_EAST);
+
+        runMode = fastMode;
+        runPhase = PHASE_OUTBOUND;
+        currentState = STATE_READING_SENSORS;
+        testRunCompleted = true;
+        robotX = 3;
+        robotY = 4;
+        robotHeading = DIR_WEST;
+        startingCellOffsetPending = false;
+        fastSelectionArmed = false;
+        assert(FastRun_Plan(fastRoute));
+        testDip1 = (fastMode & 1) ? LOW : HIGH;
+        testDip2 = (fastMode & 2) ? LOW : HIGH;
+        stoppedDipCandidate = fastMode;
+        stoppedDipSince = testNow - FAST_SELECTION_DEBOUNCE_MS;
+
+        assert(!serviceFastSelection());
+        assert(currentState == STATE_READING_SENSORS);
+
+        testDip1 = testDip2 = LOW; // Abort SCAN through unused ON/ON.
+        assert(serviceFastSelection());
+        assert(fastSelectionArmed && currentState == STATE_ROUTE_ERROR);
+        assert(testLeftPWM == 0 && testRightPWM == 0);
+
+        testDip1 = (fastMode & 1) ? LOW : HIGH;
+        testDip2 = (fastMode & 2) ? LOW : HIGH;
+        assert(!serviceFastSelection());
+        testNow += FAST_SELECTION_DEBOUNCE_MS;
+        assert(serviceFastSelection() && currentState == STATE_FAST_READY);
+        assert(robotX == 0 && robotY == 0 && robotHeading == DIR_NORTH);
+        assert(fastRoute.healthy());
+    }
+
+    // Normal-search SCAN is not interruptible through the fast retry path.
+    startTurn(true);
+    runMode = MODE_NORMAL;
+    currentState = STATE_READING_SENSORS;
+    testDip1 = testDip2 = LOW;
+    assert(!serviceFastSelection());
+    assert(currentState == STATE_READING_SENSORS);
+
     // Neither fast mode can cold-start with an empty map.
     for (RunMode fastMode : {MODE_FAST_RUN_52, MODE_FAST_RUN}) {
         testDip1 = (fastMode & 1) ? LOW : HIGH;
@@ -549,11 +681,11 @@ int main() {
         // Encoder mismatch does not pause either wheel or distort the turn.
         testLeftTicks = right ? leftTurnTarget : -leftTurnTarget;
         testRightTicks = right ? -(rightTurnTarget - 1) : rightTurnTarget - 1;
-        currentHeading = right ? 20.0f : -20.0f;
+        currentHeading = 0.0f;
         correctedGyroZ = 0.0f;
         loop();
         assert(currentState == (right ? STATE_TURNING_RIGHT : STATE_TURNING_LEFT));
-        assert(testLeftPWM == (right ? 56 : -56));
+        assert(testLeftPWM == (right ? MAX_TURN_PWM : -MAX_TURN_PWM));
         assert(testRightPWM == -testLeftPWM);
         const int16_t farPwm = abs(testLeftPWM);
 

@@ -26,7 +26,7 @@ constexpr uint8_t BMI160_GYRO_RANGE_1000_DPS = 0x01;
 // At the configured +/-1000 dps range, the signed 16-bit output spans
 // -1000 to almost +1000 dps.
 constexpr float GYRO_DPS_PER_LSB = 1000.0f / 32768.0f;
-constexpr uint16_t CALIBRATION_SAMPLES = 1000;
+constexpr uint16_t CALIBRATION_SAMPLES = 200;
 constexpr uint32_t SAMPLE_INTERVAL_US = 10000; // Matches the 100 Hz gyro ODR.
 
 uint8_t bmi160Address = BMI160_ADDRESS_LOW;

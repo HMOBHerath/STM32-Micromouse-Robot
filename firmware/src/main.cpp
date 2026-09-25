@@ -114,7 +114,8 @@ const float MAZE_HEADING_NORTH_DEG = 0.0f;
 const float MAZE_HEADING_EAST_DEG = 90.0f;
 const float MAZE_HEADING_SOUTH_DEG = 180.0f;
 const float MAZE_HEADING_WEST_DEG = 270.0f;
-const uint32_t POST_TURN_SETTLE_MS = 80;
+const uint32_t POST_TURN_SETTLE_MS = 80;          // Normal search
+const uint32_t FAST_RUN_POST_TURN_SETTLE_MS = 30; // Both fast-run modes
 const float POST_TURN_ALIGNMENT_DISTANCE_MM = 30.0f;
 // Post-U-turn backup disabled.
 // const float POST_UTURN_BACKUP_MM = 18.0;
@@ -175,8 +176,13 @@ float activeCellCompletionDistanceMM() {
 }
 
 void recordCellArrival() {
-    ExploreReturn_RecordMove(robotX, robotY, robotHeading);
-    if (isFastRunMode()) fastRoute.recordMove(robotHeading);
+    if (isFastRunMode()) {
+        // FastRun_Plan() puts RouteReplay into returning/replay mode, where
+        // recordMove() consumes the expected planned step; it does not append.
+        fastRoute.recordMove(robotHeading);
+    } else {
+        ExploreReturn_RecordMove(robotX, robotY, robotHeading);
+    }
     if (robotHeading == DIR_NORTH && robotY < MAZE_SIZE - 1) robotY++;
     else if (robotHeading == DIR_EAST && robotX < MAZE_SIZE - 1) robotX++;
     else if (robotHeading == DIR_SOUTH && robotY > 0) robotY--;
@@ -320,11 +326,21 @@ void resetMotorState() {
     normalSearchRolling = false;
 }
 
-// DIP changes affect only a completed run. Movement and error stops cannot
-// trigger another run. No maze initialization occurs when starting fast mode.
+// DIP changes affect a completed run or a failed fast run. No maze
+// initialization occurs when starting fast mode.
 bool serviceFastSelection() {
-    if (currentState != STATE_REACHED_GOAL && currentState != STATE_WAIT_FAST &&
-        currentState != STATE_FAST_READY) return false;
+    // A fast run can wait indefinitely in SCAN when the front sensor has not
+    // produced a fresh reading. Allow a deliberate switch away from Fast to
+    // abort that attempt, then use the normal Fast selection handshake to
+    // rebuild the route from the preserved map.
+    bool restartableFastScan =
+        currentState == STATE_READING_SENSORS && isFastRunMode();
+    if (currentState != STATE_REACHED_GOAL &&
+        currentState != STATE_WAIT_FAST &&
+        currentState != STATE_FAST_READY &&
+        currentState != STATE_ROUTE_ERROR &&
+        !restartableFastScan)
+        return false;
     RunMode selected = readDipMode();
     uint32_t now = millis();
     if (currentState == STATE_FAST_READY) {
@@ -361,12 +377,41 @@ bool serviceFastSelection() {
         stoppedDipCandidate = selected;
         stoppedDipSince = now;
     }
+    // A route-error retry is already safely stopped. Latch the deliberate
+    // switch away from Fast as soon as it is observed; the new Fast selection
+    // below must still pass its normal debounce before starting the countdown.
+    if ((currentState == STATE_ROUTE_ERROR || restartableFastScan) &&
+        !isFastRunMode(selected)) {
+        if (restartableFastScan) {
+            // Latch a stopped state immediately. Otherwise a recovered sensor
+            // could resume the old attempt before the new Fast selection.
+            resetMotorState();
+            currentState = STATE_ROUTE_ERROR;
+        }
+        fastSelectionArmed = true;
+        return restartableFastScan;
+    }
     if (now - stoppedDipSince < FAST_SELECTION_DEBOUNCE_MS) return false;
     if (!isFastRunMode(selected)) { fastSelectionArmed = true; return false; }
     if (!fastSelectionArmed) return false;
     fastSelectionArmed = false;
-    bool validPosition = (robotX == 0 && robotY == 0) || isGoalCell(robotX, robotY);
-    if (!testRunCompleted || !validPosition || !FastRun_Plan(fastRoute)) {
+    bool retryingRouteError = (currentState == STATE_ROUTE_ERROR);
+    bool validPosition = retryingRouteError ||
+                         (robotX == 0 && robotY == 0) ||
+                         isGoalCell(robotX, robotY);
+    if (!testRunCompleted || !validPosition) {
+        currentState = STATE_WAIT_FAST;
+        return false;
+    }
+
+    // Every selection starts from a fresh replay generated from the preserved
+    // successful test-run map. Do not initialize or update any maze data here.
+    robotX = 0;
+    robotY = 0;
+    robotHeading = DIR_NORTH;
+    startingCellOffsetPending = true;
+    fastRoute.reset();
+    if (!FastRun_Plan(fastRoute)) {
         currentState = STATE_WAIT_FAST;
         return false;
     }
@@ -379,7 +424,10 @@ bool serviceFastSelection() {
 
 void preparePostTurnAlignment() {
     // Motors have already been braked by resetMotorState().
-    delay(POST_TURN_SETTLE_MS);
+    const uint32_t settleTimeMs = isFastRunMode()
+        ? FAST_RUN_POST_TURN_SETTLE_MS
+        : POST_TURN_SETTLE_MS;
+    delay(settleTimeMs);
     postTurnAlignmentPending = true;
     // A continuous sensor can still hold a sample captured during rotation.
     // Discard that read; navigation waits for the following scheduled measurement.
@@ -428,6 +476,8 @@ float moveToward(float current, float target, float maximumStep) {
 // 🗺️ HELPER: Update Flood Fill Map
 // ==========================================
 void updateFloodFillMap(const ToFSensorData &data) {
+    if (isFastRunMode()) return;
+
     bool wallFront = data.frontValid && data.frontMM < WALL_DETECT_THRESHOLD;
     bool wallLeft = data.leftValid &&
                     data.leftMM > MIN_VALID_SIDE_TOF_MM &&
@@ -602,7 +652,7 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY,
         bool turnLeft = navigationToF.leftMM > navigationToF.rightMM;
         pendingUturnRightTurns = 0;
         resetMotorState();
-        delay(200);
+        delay(isFastRunMode() ? 30 : 200);
         begin180DegreeTurn(turnLeft);
         return;
     }
@@ -626,14 +676,14 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY,
     else if (headingDiff == 1) {
         // Need to turn RIGHT 90°
         resetMotorState();
-        delay(200);  // Let robot settle before turning
+        delay(isFastRunMode() ? 30 : 200);  // Let robot settle before turning
         begin90DegreeTurn(false, targetHeading);
     }
     else if (headingDiff == 3) {
         pendingUturnRightTurns = 0;
         // Need to turn LEFT 90°
         resetMotorState();
-        delay(200);  // Let robot settle before turning
+        delay(isFastRunMode() ? 30 : 200);  // Let robot settle before turning
         begin90DegreeTurn(true, targetHeading);
     }
     else if (headingDiff == 2) {
@@ -642,7 +692,7 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY,
         // after it completes, STATE_READING_SENSORS will re-evaluate
         // and trigger another right turn to complete the 180°
         resetMotorState();
-        delay(200);  // Let robot settle before turning
+        delay(isFastRunMode() ? 30 : 200);  // Let robot settle before turning
         begin90DegreeTurn(false, (robotHeading + 1) % 4);
     }
 }
@@ -1067,6 +1117,7 @@ void loop() {
             // No valid neighbor found — robot is stuck (shouldn't happen in a valid maze)
             // Stay in place and display error
             resetMotorState();
+            currentState = STATE_ROUTE_ERROR;
         }
         
         stateChangeTime = millis();
