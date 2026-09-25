@@ -210,7 +210,7 @@ static void checkStoppedFreshScan() {
 }
 
 static void testFastModeSelection() {
-    for (RunMode fastMode : {MODE_FAST_RUN_52, MODE_FAST_RUN}) {
+    for (RunMode fastMode : {MODE_FAST_RUN_52}) {
         for (bool atHome : {false, true}) {
             startTurn(true);
             memset(walls, 0, sizeof(walls));
@@ -279,7 +279,7 @@ static void testFastModeSelection() {
     // A failed fast run must see a stable non-fast selection before the same
     // fast mode can be selected again. The restart reset still happens only
     // after the existing three-second countdown.
-    for (RunMode fastMode : {MODE_FAST_RUN_52, MODE_FAST_RUN}) {
+    for (RunMode fastMode : {MODE_FAST_RUN_52}) {
         startTurn(true);
         memset(walls, 0, sizeof(walls));
         ExploreReturn_Init();
@@ -329,7 +329,7 @@ static void testFastModeSelection() {
 
         testNow += FAST_START_DELAY_MS - 1;
         assert(serviceFastSelection() && currentState == STATE_FAST_READY);
-        currentHeading = fastMode == MODE_FAST_RUN_52 ? 73.0f : -42.0f;
+        currentHeading = 73.0f;
         const float retryPhysicalHeading = currentHeading;
         const int gyroUpdatesBeforeRetry = testGyroUpdates;
         ++testNow;
@@ -359,7 +359,7 @@ static void testFastModeSelection() {
 
     // A fast run stuck in SCAN can be deliberately aborted with a non-fast
     // selection, then replanned from the preserved map like ROUTE ERR.
-    for (RunMode fastMode : {MODE_FAST_RUN_52, MODE_FAST_RUN}) {
+    for (RunMode fastMode : {MODE_FAST_RUN_52}) {
         startTurn(true);
         memset(walls, 0, sizeof(walls));
         ExploreReturn_Init();
@@ -408,8 +408,8 @@ static void testFastModeSelection() {
     assert(!serviceFastSelection());
     assert(currentState == STATE_READING_SENSORS);
 
-    // Neither fast mode can cold-start with an empty map.
-    for (RunMode fastMode : {MODE_FAST_RUN_52, MODE_FAST_RUN}) {
+    // Fast mode cannot cold-start with an empty map.
+    for (RunMode fastMode : {MODE_FAST_RUN_52}) {
         testDip1 = (fastMode & 1) ? LOW : HIGH;
         testDip2 = (fastMode & 2) ? LOW : HIGH;
         setup();
@@ -419,28 +419,105 @@ static void testFastModeSelection() {
         assert(currentState == STATE_WAIT_FAST && testLeftPWM == 0 && testRightPWM == 0);
     }
 
-    // Both selections apply the starting axle offset to the first fast-run cell,
-    // then use the normal pitch for the second cell into the center.
-    for (RunMode fastMode : {MODE_FAST_RUN_52, MODE_FAST_RUN}) {
+    // Fast mode applies the starting axle offset to the first fast-run cell,
+    // then use the normal pitch for later cells. Reaching the center reverses
+    // the complete outbound route back home instead of stopping.
+    for (RunMode fastMode : {MODE_FAST_RUN_52}) {
         startTurn(true);
         memset(walls, 0, sizeof(walls));
+        ExploreReturn_Init();
+        for (uint8_t y = 0; y < GOAL_MIN_COORD; ++y)
+            ExploreReturn_RecordMove(0, y, DIR_NORTH);
+        for (uint8_t x = 0; x < GOAL_MIN_COORD; ++x)
+            ExploreReturn_RecordMove(x, GOAL_MIN_COORD, DIR_EAST);
         runMode = fastMode; runPhase = PHASE_OUTBOUND;
-        fastRoute.reset();
-        fastRoute.recordMove(DIR_SOUTH);
-        fastRoute.recordMove(DIR_SOUTH);
-        fastRoute.beginReturn();
-        robotX = GOAL_MIN_COORD; robotY = GOAL_MIN_COORD - 2; robotHeading = DIR_NORTH;
+        assert(FastRun_Plan(fastRoute));
+        robotX = 0; robotY = 0; robotHeading = DIR_NORTH;
         makeNavigationDecision(robotX, robotY + 1);
-        assert(straightCellsRemaining == 2);
+        assert(straightCellsRemaining == GOAL_MIN_COORD);
         startingCellOffsetPending = true;
         distanceTraveledInCell = straightDistanceTraveled =
-            FIRST_CELL_DISTANCE_MM + CELL_COMPLETION_DISTANCE_MM;
+            FIRST_CELL_DISTANCE_MM +
+            (GOAL_MIN_COORD - 2) * CELL_SIZE_MM +
+            CELL_COMPLETION_DISTANCE_MM;
         testNow += CONTROL_INTERVAL_MS;
         loop();
-        assert(isGoalCell(robotX, robotY) && fastRoute.finished());
-        assert(runPhase == PHASE_FINISHED && currentState == STATE_REACHED_GOAL);
+        assert(robotX == 0 && robotY == GOAL_MIN_COORD);
+        assert(!startingCellOffsetPending && runPhase == PHASE_OUTBOUND);
+        assert(currentState == STATE_TURNING_RIGHT);
+        assert(testLeftPWM > 0 && testRightPWM < 0);
+
+        // Finish the eastbound half, then verify that the center transition
+        // rewinds the exact route rather than planning a new one.
+        uint8_t nextX, nextY;
+        while (!fastRoute.finished()) {
+            assert(fastRoute.nextCell(robotX, robotY, nextX, nextY));
+            robotHeading = nextX > robotX ? DIR_EAST
+                         : nextX < robotX ? DIR_WEST
+                         : nextY > robotY ? DIR_NORTH : DIR_SOUTH;
+            recordCellArrival();
+        }
+        assert(isGoalCell(robotX, robotY));
+        assert(!runFinishedAtCurrentCell());
+        assert(runPhase == PHASE_RETURNING && !fastRoute.finished());
+        assert(fastRoute.nextCell(robotX, robotY, nextX, nextY));
+        assert(nextX + 1 == robotX && nextY == robotY);
+        assert(fastReturnTurnPending);
+
+        // The center turnaround must start even without a fresh front sample;
+        // only the later forward move waits for sensor recovery.
+        const ToFSensorData invalidCenterScan = {
+            TOF_TIMEOUT_MM, TOF_TIMEOUT_MM, TOF_TIMEOUT_MM,
+            false, false, false, 0, 0, 0, 0
+        };
+        currentHeading = 37.0f;
+        makeNavigationDecision(nextX, nextY, invalidCenterScan);
+        assert(!fastReturnTurnPending && currentState == STATE_TURNING_RIGHT);
+        assert(fastReturnRightTurnsRemaining == 2);
+        assert(!turnIs180Degrees);
+        assert(turnStartHeading == 37.0f && turnTargetHeading == 127.0f);
+
+        // The first completed 90-degree turn automatically starts the second;
+        // no scan, route calculation, or DIP change is required between them.
+        currentHeading = turnTargetHeading;
+        correctedGyroZ = 0.0f;
+        loop();
+        assert(currentState == STATE_TURNING_RIGHT);
+        assert(fastReturnRightTurnsRemaining == 1);
+        assert(robotHeading == DIR_SOUTH);
+        assert(turnStartHeading == 127.0f && turnTargetHeading == 217.0f);
+
+        // Completing the second 90-degree turn re-anchors the return heading,
+        // then holds the motors braked for 500 ms before the homeward scan.
+        currentHeading = turnTargetHeading;
+        loop();
+        assert(currentState == STATE_FAST_RETURN_PAUSE);
+        assert(fastReturnRightTurnsRemaining == 0);
+        assert(robotHeading == DIR_WEST);
+        assert(mazeHeadingReference == -53.0f);
         assert(testLeftPWM == 0 && testRightPWM == 0);
-        assert(strcmp(getStateLabel(), "GOAL") == 0);
+        testNow += FAST_RETURN_PAUSE_MS - 1;
+        loop();
+        assert(currentState == STATE_FAST_RETURN_PAUSE);
+        ++testNow;
+        loop();
+        assert(currentState == STATE_READING_SENSORS);
+        assert(testLeftPWM == 0 && testRightPWM == 0);
+
+        // Consume the reversed replay to verify that only arrival at (0,0)
+        // ends the fast cycle.
+        while (!fastRoute.finished()) {
+            assert(fastRoute.nextCell(robotX, robotY, nextX, nextY));
+            robotHeading = nextX > robotX ? DIR_EAST
+                         : nextX < robotX ? DIR_WEST
+                         : nextY > robotY ? DIR_NORTH : DIR_SOUTH;
+            recordCellArrival();
+        }
+        assert(robotX == 0 && robotY == 0);
+        assert(runFinishedAtCurrentCell());
+        currentState = STATE_REACHED_GOAL;
+        assert(runPhase == PHASE_FINISHED);
+        assert(strcmp(getStateLabel(), "HOME") == 0);
     }
     runMode = MODE_NORMAL; runPhase = PHASE_OUTBOUND;
     testDip1 = testDip2 = HIGH;
@@ -468,7 +545,7 @@ static void beginNormalRollingBoundary(uint8_t x, uint8_t y, uint8_t heading) {
 static void testNormalRollingSearch() {
     runMode = MODE_NORMAL;
     assert(sideWallTargetDistanceMM() == 55.5f);
-    runMode = MODE_FAST_RUN;
+    runMode = MODE_EXPLORE_RETURN;
     assert(sideWallTargetDistanceMM() == 55.5f);
     runMode = MODE_FAST_RUN_52;
     assert(sideWallTargetDistanceMM() == 55.5f);
@@ -553,7 +630,7 @@ static void testNormalRollingSearch() {
 }
 
 static void testStraightGyroCorrection() {
-    for (RunMode mode : {MODE_NORMAL, MODE_FAST_RUN_52, MODE_FAST_RUN}) {
+    for (RunMode mode : {MODE_NORMAL, MODE_FAST_RUN_52, MODE_EXPLORE_RETURN}) {
         startTurn(true);
         runMode = mode;
         runPhase = PHASE_OUTBOUND;
@@ -579,14 +656,9 @@ static void testStraightGyroCorrection() {
         loop();
         assert(testGyroUpdates == gyroUpdatesBefore + 1);
 
-        if (mode == MODE_FAST_RUN) {
-            assert(testLeftPWM == int16_t(baseForwardPwm));
-            assert(testRightPWM == int16_t(baseForwardPwm));
-        } else {
-            const float expectedGyroCorrection = headingKp * -2.0f - headingKd * 10.0f;
-            assert(testLeftPWM == int16_t(baseForwardPwm + expectedGyroCorrection));
-            assert(testRightPWM == int16_t(baseForwardPwm - expectedGyroCorrection));
-        }
+        const float expectedGyroCorrection = headingKp * -2.0f - headingKd * 10.0f;
+        assert(testLeftPWM == int16_t(baseForwardPwm + expectedGyroCorrection));
+        assert(testRightPWM == int16_t(baseForwardPwm - expectedGyroCorrection));
     }
     runMode = MODE_NORMAL;
     runPhase = PHASE_OUTBOUND;
@@ -597,7 +669,7 @@ int main() {
     testNormalRollingSearch();
     testStraightGyroCorrection();
     const RunMode expectedDipModes[] = {
-        MODE_NORMAL, MODE_FAST_RUN_52, MODE_FAST_RUN, MODE_NONE
+        MODE_NORMAL, MODE_FAST_RUN_52, MODE_EXPLORE_RETURN, MODE_NONE
     };
     for (int dipSelection = 0; dipSelection < 4; ++dipSelection) {
         testDip1 = (dipSelection & 1) ? LOW : HIGH;
@@ -622,6 +694,27 @@ int main() {
     testRunCompleted = false;
     assert(runFinishedAtCurrentCell() && runPhase == PHASE_FINISHED);
     assert(testRunCompleted);
+
+    // OFF/ON reaches the center like the normal test, then starts ExploreReturn
+    // and finishes only after arriving back at (0,0).
+    ExploreReturn_Init();
+    for (uint8_t y = 0; y < GOAL_MIN_COORD; ++y)
+        ExploreReturn_RecordMove(0, y, DIR_NORTH);
+    for (uint8_t x = 0; x < GOAL_MIN_COORD; ++x)
+        ExploreReturn_RecordMove(x, GOAL_MIN_COORD, DIR_EAST);
+    runMode = MODE_EXPLORE_RETURN;
+    runPhase = PHASE_OUTBOUND;
+    robotX = robotY = GOAL_MIN_COORD;
+    testRunCompleted = false;
+    assert(!runFinishedAtCurrentCell());
+    assert(runPhase == PHASE_RETURNING && testRunCompleted);
+    uint8_t exploreNextX, exploreNextY;
+    assert(ExploreReturn_GetNextCell(
+        robotX, robotY, exploreNextX, exploreNextY));
+    assert(exploreNextX + 1 == robotX && exploreNextY == robotY);
+    robotX = robotY = 0;
+    assert(runFinishedAtCurrentCell());
+    assert(runPhase == PHASE_FINISHED);
 
     // Both odometry completion and emergency-front arrival finish at center.
     for (bool emergency : {false, true}) {

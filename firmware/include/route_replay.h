@@ -6,10 +6,30 @@
 class RouteReplay {
 public:
     static constexpr uint16_t CAPACITY = 4096;
-    void reset() { count = 0; returning = false; valid = true; }
-    void beginReturn() { returning = true; }
+    void reset() { count = replayLength = 0; returning = false; valid = true; }
+    void beginReturn() { replayLength = count; returning = true; }
     bool healthy() const { return valid; }
     bool finished() const { return returning && valid && count == 0; }
+    // After a replay has been fully consumed, rebuild it in place so the next
+    // replay follows the exact same cells in the opposite direction.
+    bool reverseCompletedRoute() {
+        if (!valid || !returning || count != 0) {
+            valid = false;
+            return false;
+        }
+        for (uint16_t left = 0; left < replayLength / 2; ++left) {
+            uint16_t right = replayLength - 1 - left;
+            uint8_t leftStep = steps[left];
+            steps[left] = (steps[right] + 2) % 4;
+            steps[right] = (leftStep + 2) % 4;
+        }
+        if (replayLength % 2 != 0) {
+            uint16_t middle = replayLength / 2;
+            steps[middle] = (steps[middle] + 2) % 4;
+        }
+        count = replayLength;
+        return true;
+    }
     uint16_t straightCells(uint8_t x, uint8_t y, uint8_t heading) const {
         if (!valid || !returning) return 0;
         uint16_t length = 0;
@@ -50,6 +70,7 @@ public:
 private:
     uint8_t steps[CAPACITY];
     uint16_t count = 0;
+    uint16_t replayLength = 0;
     bool returning = false;
     bool valid = true;
 };

@@ -44,8 +44,8 @@ float wall_Kd = 0.12; // Wall follow Derivative
 // 📍 ODOMETRY & MAZE CONSTANTS
 // ==========================================
 const float WHEEL_CIRC_MM = 103.678;
-const float CELL_SIZE_MM = 175.0;
-const float CELL_COMPLETION_TOLERANCE_MM = 10.0;
+const float CELL_SIZE_MM = 192.0;
+const float CELL_COMPLETION_TOLERANCE_MM = 0.0;
 const float CELL_COMPLETION_DISTANCE_MM = CELL_SIZE_MM - CELL_COMPLETION_TOLERANCE_MM;
 const float START_REAR_TO_AXLE_MM = 22.0f;
 const float FIRST_CELL_DISTANCE_MM = CELL_SIZE_MM + (CELL_SIZE_MM/2 - START_REAR_TO_AXLE_MM);
@@ -60,18 +60,21 @@ uint8_t robotX = 0;  // Robot's current X position in maze
 uint8_t robotY = 0;  // Robot's current Y position in maze
 uint8_t robotHeading = DIR_NORTH;  // Robot's facing direction
 
-enum RunMode { MODE_NORMAL = 0, MODE_FAST_RUN_52 = 1, MODE_FAST_RUN = 2, MODE_NONE = 3 };
-enum RunPhase { PHASE_OUTBOUND, PHASE_FINISHED };
+enum RunMode { MODE_NORMAL = 0, MODE_FAST_RUN_52 = 1, MODE_EXPLORE_RETURN = 2, MODE_NONE = 3 };
+enum RunPhase { PHASE_OUTBOUND, PHASE_RETURNING, PHASE_FINISHED };
 RunMode runMode = MODE_NORMAL;
 RunPhase runPhase = PHASE_OUTBOUND;
 RouteReplay fastRoute;
 bool testRunCompleted = false;
 bool fastSelectionArmed = false;
-RunMode stoppedDipCandidate = MODE_FAST_RUN;
-RunMode pendingFastMode = MODE_FAST_RUN;
+bool fastReturnTurnPending = false;
+uint8_t fastReturnRightTurnsRemaining = 0;
+RunMode stoppedDipCandidate = MODE_FAST_RUN_52;
+RunMode pendingFastMode = MODE_FAST_RUN_52;
 uint32_t stoppedDipSince = 0, fastStartTime = 0;
 const uint32_t FAST_SELECTION_DEBOUNCE_MS = 100;
 const uint32_t FAST_START_DELAY_MS = 3000;
+const uint32_t FAST_RETURN_PAUSE_MS = 500;
 
 RunMode readDipMode() {
     const uint8_t dipSelection =
@@ -138,6 +141,7 @@ enum RobotState {
     STATE_ROUTE_ERROR,
     STATE_WAIT_FAST,
     STATE_FAST_READY,
+    STATE_FAST_RETURN_PAUSE,
     STATE_MODE_DISABLED,
     STATE_REACHED_GOAL       // Robot has reached the target cell — stop!
 };
@@ -152,13 +156,15 @@ float desiredHeading = 0.0f;
 bool normalSearchRolling = false;
 bool startingCellOffsetPending = true;
 
-bool isFastRunMode(RunMode mode) { return mode == MODE_FAST_RUN_52 || mode == MODE_FAST_RUN; }
+bool isFastRunMode(RunMode mode) { return mode == MODE_FAST_RUN_52; }
 bool isFastRunMode() { return isFastRunMode(runMode); }
 bool usesStraightGyroControl() {
-    return runMode == MODE_NORMAL || runMode == MODE_FAST_RUN_52;
+    return runMode == MODE_NORMAL || runMode == MODE_FAST_RUN_52 ||
+           runMode == MODE_EXPLORE_RETURN;
 }
 bool isNormalSearch() {
-    return runMode == MODE_NORMAL && runPhase == PHASE_OUTBOUND;
+    return (runMode == MODE_NORMAL && runPhase == PHASE_OUTBOUND) ||
+           (runMode == MODE_EXPLORE_RETURN && runPhase != PHASE_FINISHED);
 }
 bool isContinuousRun() { return isFastRunMode(); }
 float sideWallTargetDistanceMM() {
@@ -194,6 +200,7 @@ uint32_t lastControlSampleTime = 0;
 uint32_t lastToFTime = 0;
 uint32_t lastTimingDebugPrintMs = 0;
 unsigned long stateChangeTime = 0;
+uint32_t fastReturnPauseStartMs = 0;
 const uint32_t CONTROL_INTERVAL_MS = 1;
 const uint32_t TOF_INTERVAL_MS = 20;
 const uint32_t TIMING_DEBUG_PRINT_INTERVAL_MS = 500;
@@ -255,6 +262,7 @@ const char* getStateLabel() {
         case STATE_ROUTE_ERROR: return "ROUTE ERR";
         case STATE_WAIT_FAST: return "NO MAP";
         case STATE_FAST_READY: return "FAST IN 3";
+        case STATE_FAST_RETURN_PAUSE: return "RETURN WAIT";
         case STATE_MODE_DISABLED: return "IDLE";
         case STATE_REACHED_GOAL: return
             (robotX == 0 && robotY == 0 && runPhase == PHASE_FINISHED ? "HOME" : "GOAL");
@@ -270,7 +278,37 @@ bool isGoalCell(uint8_t x, uint8_t y) {
 // Called after arrival as well as after a scan. Never clear maze memory here.
 bool runFinishedAtCurrentCell() {
     if (isFastRunMode()) {
-        if (isGoalCell(robotX, robotY) && fastRoute.finished()) runPhase = PHASE_FINISHED;
+        if (runPhase == PHASE_OUTBOUND && isGoalCell(robotX, robotY) &&
+            fastRoute.finished()) {
+            // Rewind the consumed outbound replay in place. The homeward leg
+            // follows the exact same cells in reverse; no path search occurs at
+            // the center and the learned map remains untouched.
+            runPhase = PHASE_RETURNING;
+            startingCellOffsetPending = false;
+            fastReturnRightTurnsRemaining = 0;
+            fastReturnTurnPending = fastRoute.reverseCompletedRoute();
+            return false;
+        }
+        if (runPhase == PHASE_RETURNING && robotX == 0 && robotY == 0 &&
+            fastRoute.finished()) {
+            runPhase = PHASE_FINISHED;
+            fastReturnTurnPending = false;
+            fastReturnRightTurnsRemaining = 0;
+        }
+        return runPhase == PHASE_FINISHED;
+    }
+    if (runMode == MODE_EXPLORE_RETURN) {
+        if (runPhase == PHASE_OUTBOUND && isGoalCell(robotX, robotY)) {
+            // Keep the learned walls and travelled passages, then explore any
+            // observed open branches while working back toward the start.
+            runPhase = PHASE_RETURNING;
+            testRunCompleted = true;
+            ExploreReturn_Begin();
+            return false;
+        }
+        if (runPhase == PHASE_RETURNING && robotX == 0 && robotY == 0) {
+            runPhase = PHASE_FINISHED;
+        }
         return runPhase == PHASE_FINISHED;
     }
     if (runMode == MODE_NORMAL && isGoalCell(robotX, robotY)) {
@@ -364,6 +402,8 @@ bool serviceFastSelection() {
         resetMotorState();
         startingCellOffsetPending = true;
         pendingUturnRightTurns = 0;
+        fastReturnTurnPending = false;
+        fastReturnRightTurnsRemaining = 0;
         postTurnAlignmentPending = postTurnForwardMove = false;
         discardNextToFRead = true;
         tofData.frontValid = tofData.leftValid = tofData.rightValid = false;
@@ -552,6 +592,21 @@ void begin180DegreeTurn(bool turnLeft) {
                          true);
 }
 
+// Split the center turnaround into two relative gyro-controlled right turns.
+// Each segment has an unambiguous 90-degree error and its own settle check.
+void beginFastReturn90DegreeTurn() {
+    turnStartLeftTicks = Encoder_GetLeftTicks();
+    turnStartRightTicks = Encoder_GetRightTicks();
+    gyroTurnActive = true;
+    turnIs180Degrees = false;
+    turnFinalCorrectionActive = false;
+
+    gyroSampleValid = BMI160Gyro_Update();
+    turnStartHeading = currentHeading;
+    turnTargetHeading = currentHeading + 90.0f;
+    currentState = STATE_TURNING_RIGHT;
+}
+
 bool serviceGyroTurn(bool turnLeft, float encoderDistanceMM) {
     float headingError = normalizeHeadingErrorDegrees(
         turnTargetHeading - currentHeading);
@@ -647,6 +702,22 @@ void makeNavigationDecision(uint8_t nextX, uint8_t nextY,
     // Calculate turns needed to face target heading
     uint8_t headingDiff = (targetHeading - robotHeading + 4) % 4;
 
+    // Returning over the completed fast route always starts with the cell just
+    // traversed, directly behind the mouse. Start that in-place 180-degree turn
+    // without waiting for a front ToF sample at the center. Forward motion still
+    // waits for the normal fresh scan after the turn.
+    if (fastReturnTurnPending) {
+        fastReturnTurnPending = false;
+        if (headingDiff == 2) {
+            pendingUturnRightTurns = 0;
+            fastReturnRightTurnsRemaining = 2;
+            resetMotorState();
+            delay(FAST_RUN_POST_TURN_SETTLE_MS);
+            beginFastReturn90DegreeTurn();
+            return;
+        }
+    }
+
     if (headingDiff == 2 && isDeadEnd(navigationToF)) {
         // Choose once from the calibrated side clearances. Ties turn right.
         bool turnLeft = navigationToF.leftMM > navigationToF.rightMM;
@@ -717,11 +788,15 @@ bool processNormalSearchCellBoundary(float completedCellDistanceMM) {
         return false;
     }
 
-    // Preserve the normal search through the center-cell arrival, then stop
-    // there so the saved outbound route can take over for the return.
+    // OFF/OFF continues using flood fill. OFF/ON switches at the center to the
+    // explore-return selector, which can visit observed open frontiers first.
     uint8_t nextX = robotX;
     uint8_t nextY = robotY;
-    if (!FloodFill_GetNextCell(robotX, robotY, nextX, nextY)) {
+    bool hasNextCell = runMode == MODE_EXPLORE_RETURN &&
+                       runPhase == PHASE_RETURNING
+        ? ExploreReturn_GetNextCell(robotX, robotY, nextX, nextY)
+        : FloodFill_GetNextCell(robotX, robotY, nextX, nextY);
+    if (!hasNextCell) {
         resetMotorState();
         currentState = STATE_ROUTE_ERROR;
         return false;
@@ -775,12 +850,13 @@ void setup() {
     FloodFill_Init();
     ExploreReturn_Init();
     fastRoute.reset();
-    testRunCompleted = fastSelectionArmed = false;
+    testRunCompleted = fastSelectionArmed = fastReturnTurnPending = false;
+    fastReturnRightTurnsRemaining = 0;
     stoppedDipSince = millis();
     runPhase = PHASE_OUTBOUND;
     readRunMode();
     stoppedDipCandidate = runMode;
-    pendingFastMode = isFastRunMode() ? runMode : MODE_FAST_RUN;
+    pendingFastMode = isFastRunMode() ? runMode : MODE_FAST_RUN_52;
     robotX = 0;  // Starting position
     robotY = 0;
     robotHeading = DIR_NORTH;  // Facing north
@@ -1057,6 +1133,19 @@ void loop() {
         }
     }
 
+    // Hold the mouse still after completing the center turnaround so the
+    // homeward run does not begin abruptly. Gyro observation continues at the
+    // top of loop(), while the drivetrain remains actively braked here.
+    if (currentState == STATE_FAST_RETURN_PAUSE) {
+        Motors_StopAll();
+        if (currentMillis - fastReturnPauseStartMs < FAST_RETURN_PAUSE_MS) {
+            printTimingDiagnostics(currentMillis);
+            return;
+        }
+        preparePostTurnAlignment();
+        currentState = STATE_READING_SENSORS;
+    }
+
     // ==========================================
     // 📡 STATE: READ SENSORS & DECIDE NEXT MOVE
     // ==========================================
@@ -1082,9 +1171,19 @@ void loop() {
 
     if (currentState == STATE_READING_SENSORS) {
         Motors_StopAll();
+
+        // Fast-run phase changes depend only on the consumed replay and current
+        // cell, not on ToF data. Process the center transition before the sensor
+        // freshness gate so a missing front sample cannot strand the mouse there.
+        if (isFastRunMode() && runFinishedAtCurrentCell()) {
+            resetMotorState();
+            currentState = STATE_REACHED_GOAL;
+            return;
+        }
+
         bool frontToFReady = tofData.lastValidFrontMs != 0 &&
                              (currentMillis - tofData.lastValidFrontMs <= FRONT_TOF_STALE_TIMEOUT_MS);
-        if (!frontToFReady) {
+        if (!frontToFReady && !fastReturnTurnPending) {
             printTimingDiagnostics(currentMillis);
             return;
         }
@@ -1092,11 +1191,11 @@ void loop() {
         // the last successful value, which is safe to reuse only inside the same
         // 200 ms freshness window. Turns clear the timestamp before rescanning.
         ToFSensorData navigationToF = tofData;
-        navigationToF.frontValid = true;
+        navigationToF.frontValid = frontToFReady;
         updateFloodFillMap(navigationToF);
         
         // FIX: Check goal AFTER updating walls (in case we started on the goal)
-        if (runFinishedAtCurrentCell()) {
+        if (!isFastRunMode() && runFinishedAtCurrentCell()) {
             resetMotorState();
             currentState = STATE_REACHED_GOAL;
             return;
@@ -1106,9 +1205,17 @@ void loop() {
         uint8_t nextX = robotX;
         uint8_t nextY = robotY;
         
-        bool hasNextCell = isFastRunMode()
-            ? fastRoute.nextCell(robotX, robotY, nextX, nextY)
-            : FloodFill_GetNextCell(robotX, robotY, nextX, nextY);
+        bool hasNextCell;
+        if (isFastRunMode()) {
+            hasNextCell = fastRoute.nextCell(robotX, robotY, nextX, nextY);
+        } else if (runMode == MODE_EXPLORE_RETURN &&
+                   runPhase == PHASE_RETURNING) {
+            hasNextCell = ExploreReturn_GetNextCell(
+                robotX, robotY, nextX, nextY);
+        } else {
+            hasNextCell = FloodFill_GetNextCell(
+                robotX, robotY, nextX, nextY);
+        }
         if (isFastRunMode() && !fastRoute.healthy()) hasNextCell = false;
         if (hasNextCell) {
             // Make navigation decision based on flood fill target
@@ -1134,18 +1241,37 @@ void loop() {
             // Update heading: right turn = +1
             robotHeading = (robotHeading + 1) % 4;
 
+            const bool completingFastReturnTurn =
+                fastReturnRightTurnsRemaining > 0;
+
             if (pendingUturnRightTurns > 0) {
                 pendingUturnRightTurns--;
+            }
+
+            if (completingFastReturnTurn) {
+                fastReturnRightTurnsRemaining--;
             }
 
             gyroTurnActive = false;
             turnIs180Degrees = false;
             turnFinalCorrectionActive = false;
             resetMotorState();
-            preparePostTurnAlignment();
-            // Backup disabled after the U-turn; stay stopped for a fresh scan.
-            // beginPostUturnBackup();
-            currentState = STATE_READING_SENSORS;
+            if (completingFastReturnTurn && fastReturnRightTurnsRemaining > 0) {
+                delay(FAST_RUN_POST_TURN_SETTLE_MS);
+                beginFastReturn90DegreeTurn();
+            } else if (completingFastReturnTurn) {
+                // Re-anchor the return leg to the measured heading after both
+                // 90-degree segments, removing outbound gyro-reference drift.
+                mazeHeadingReference =
+                    currentHeading - mazeHeadingDegrees(robotHeading);
+                fastReturnPauseStartMs = millis();
+                currentState = STATE_FAST_RETURN_PAUSE;
+            } else {
+                preparePostTurnAlignment();
+                // Backup disabled after the U-turn; stay stopped for a fresh scan.
+                // beginPostUturnBackup();
+                currentState = STATE_READING_SENSORS;
+            }
         }
     }
 
@@ -1184,10 +1310,16 @@ void loop() {
             turnIs180Degrees = false;
             turnFinalCorrectionActive = false;
             resetMotorState();
-            preparePostTurnAlignment();
-            // Backup disabled after the U-turn; stay stopped for a fresh scan.
-            // beginPostUturnBackup();
-            currentState = STATE_READING_SENSORS;
+            if (isFastRunMode() && runPhase == PHASE_RETURNING &&
+                isGoalCell(robotX, robotY)) {
+                fastReturnPauseStartMs = millis();
+                currentState = STATE_FAST_RETURN_PAUSE;
+            } else {
+                preparePostTurnAlignment();
+                // Backup disabled after the U-turn; stay stopped for a fresh scan.
+                // beginPostUturnBackup();
+                currentState = STATE_READING_SENSORS;
+            }
         }
     }
 

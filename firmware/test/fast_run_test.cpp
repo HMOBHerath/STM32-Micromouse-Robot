@@ -22,16 +22,30 @@ int main() {
     assert(FastRun_Plan(route));
     assert(route.straightCells(0, 0, DIR_NORTH) == GOAL_MIN_COORD);
     uint8_t x = 0, y = 0, nx, ny;
+    uint8_t outboundDirections[MAZE_SIZE * MAZE_SIZE];
     unsigned length = 0;
     while (!route.finished()) {
         assert(route.nextCell(x, y, nx, ny));
         uint8_t d = nx > x ? DIR_EAST : nx < x ? DIR_WEST : ny > y ? DIR_NORTH : DIR_SOUTH;
         assert(knownOpenPassages[x][y] & (1U << d));
+        outboundDirections[length] = d;
         route.recordMove(d);
         x = nx; y = ny;
         assert(++length <= MAZE_SIZE * MAZE_SIZE - 1);
     }
     assert(FloodFill_IsGoalReached(x, y) && length == 2 * GOAL_MIN_COORD);
+    assert(route.reverseCompletedRoute());
+    unsigned returnLength = 0;
+    while (!route.finished()) {
+        assert(route.nextCell(x, y, nx, ny));
+        uint8_t d = nx > x ? DIR_EAST : nx < x ? DIR_WEST : ny > y ? DIR_NORTH : DIR_SOUTH;
+        assert(knownOpenPassages[x][y] & (1U << d));
+        assert(d == (outboundDirections[length - 1 - returnLength] + 2) % 4);
+        route.recordMove(d);
+        x = nx; y = ny;
+        assert(++returnLength <= MAZE_SIZE * MAZE_SIZE - 1);
+    }
+    assert(x == 0 && y == 0 && returnLength == length);
     assert(memcmp(savedWalls, walls, sizeof(walls)) == 0);
     assert(memcmp(savedOpen, knownOpenPassages, sizeof(knownOpenPassages)) == 0);
     // Reject even a one-sided wall conflict on the only known path.
