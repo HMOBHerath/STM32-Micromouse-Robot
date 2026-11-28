@@ -1,61 +1,115 @@
 # 🐭 STM32 Micromouse Robot
 
-![Status](https://img.shields.io/badge/status-under%20development-f4a261?style=flat-square)
+![Micromouse](media/micromouse.jpg)
+
 ![STM32](https://img.shields.io/badge/STM32-03234B?style=flat-square&logo=stmicroelectronics&logoColor=white)
 ![PlatformIO](https://img.shields.io/badge/PlatformIO-F5822A?style=flat-square&logo=platformio&logoColor=white)
-![PCB](https://img.shields.io/badge/PCB-custom%202--layer-2F6F62?style=flat-square)
+![PCB](https://img.shields.io/badge/PCB-Custom%202--Layer-2F6F62?style=flat-square)
+![Status](https://img.shields.io/badge/Status-Competition%20Tested-success?style=flat-square)
+![Language](https://img.shields.io/badge/Language-C%2FC%2B%2B-blue?style=flat-square)
 
 ## 📌 Project Overview
 
-This project is an STM32-based Micromouse robot being developed for autonomous maze navigation. It combines embedded firmware, encoder-based motor control, and a compact custom two-layer PCB to reduce wiring and create a cleaner, more reliable hardware platform.
+An **STM32-based autonomous Micromouse robot** designed and developed for competitive maze-solving challenges.
 
-> **Project status:** Under development. Hardware and firmware will continue to be updated as testing progresses.
+This robot combines a **custom-designed two-layer PCB**, **encoder-based motor control**, **4 ToF sensors**, **gyroscope-assisted navigation**, and a **flood-fill pathfinding algorithm** to autonomously explore and solve maze environments.
 
-## ✨ Main Features
+Developed through multiple stages of hardware design, firmware development, calibration, and real-world testing, the robot has successfully competed in national robotics competitions.
 
-- STM32-based embedded control
-- Two DC motors with encoder feedback
-- Custom two-layer PCB for compact hardware integration
-- Firmware development using PlatformIO
-- Modular project structure for firmware, PCB files, schematics, and media
-- Autonomous maze-navigation functions under development
+## 🏆 Competition Achievements
+
+🥉 **Second Runner-Up — MicroMaze 3.0**  
+🏁 **Finalist — SLIIT RoboFest 2026**
+
+These achievements reflect the robot’s successful performance in competitive autonomous maze-solving events.
+
+## ✨ Key Features
+
+- **STM32 Microcontroller** for embedded processing and real-time control
+- **Flood-Fill Algorithm** for maze exploration and shortest-path planning
+- **Autonomous Maze Navigation**
+- **Encoder-Based Motion Control**
+- **Gyroscope-Assisted Turning**
+- **Wall-Following and Alignment Correction**
+- **4 ToF Sensors** for wall detection and navigation feedback
+- **Fast-Run Functionality**
+- **Multiple Navigation Modes** including exploration, return, test, and fast run
+- **Custom Two-Layer PCB**
+- **Modular Firmware Architecture**
 
 ## ⚙️ Hardware
 
 | Component | Purpose |
 |---|---|
-| STM32 microcontroller | Main processing and control unit |
-| DC motors with encoders | Robot movement and wheel-speed feedback |
-| Custom two-layer PCB | Integrates the electronic components and reduces external wiring |
-| Power system | Supplies the controller, motors, and supporting circuitry |
+| STM32 Microcontroller | Main processing and control |
+| DC Motors with Encoders | Motion and wheel-speed feedback |
+| 4 ToF Sensors | Wall detection and distance measurement |
+| BMI160 Gyroscope | Angular sensing and heading correction |
+| Custom Two-Layer PCB | Compact electronics integration |
+| Motor Driver | Bidirectional motor control |
+| Power System | Power distribution for motors and control electronics |
 
-## 💻 Software & Tools
+## 💻 Software & Development Tools
 
-- Embedded C/C++
-- PlatformIO
-- STM32 development tools
-- PCB design software
-- Git and GitHub
+- **Programming Language:** Embedded C/C++
+- **Development Environment:** VS Code + PlatformIO
+- **Microcontroller Platform:** STM32
+- **Path Planning:** Flood-Fill Algorithm
+- **Motion Control:** Encoder feedback, wall correction, and gyroscope assistance
+- **Version Control:** Git & GitHub
+- **Hardware Design:** Custom PCB and schematics
 
-## 🚧 Development Progress
+## 🧠 Navigation & Control
 
-| Task | Status |
+The robot uses a **flood-fill-based navigation system** to explore the maze, detect walls, update its internal map, and determine efficient paths to the goal.
+
+Its motion-control system combines:
+
+- **Encoder feedback** for distance and wheel movement tracking
+- **ToF sensor readings** for wall detection and alignment
+- **Gyroscope data** for heading correction and accurate turning
+
+These systems work together to improve straight motion, turn precision, and overall reliability inside maze cells.
+
+## 📈 Development Progress
+
+| Development Area | Status |
 |---|---|
-| Mechanical and electronic platform | In progress |
-| Custom two-layer PCB | In progress |
-| Motor and encoder control | In progress |
-| Firmware integration | In progress |
-| Maze navigation and testing | Planned |
+| STM32 Firmware Development | ✅ Implemented |
+| Custom Two-Layer PCB | ✅ Developed |
+| Encoder-Based Motor Control | ✅ Implemented |
+| Flood-Fill Maze Navigation | ✅ Implemented |
+| Sensor-Based Wall Detection | ✅ Implemented |
+| Gyroscope-Assisted Motion Control | ✅ Implemented |
+| Fast-Run Motion Optimization | ✅ Implemented |
+| Navigation Accuracy Improvements | ✅ Implemented |
+| Competition Participation | ✅ Completed |
+
+## 📸 Project Gallery
+
+Robot photographs, custom PCB images, competition highlights, and maze-solving demonstrations will be included here.
+
+You can add:
+
+- A photo of the Micromouse robot
+- PCB top and bottom views
+- Competition photos from **MicroMaze 3.0**
+- Competition photos from **SLIIT RoboFest 2026**
+- Short GIFs or videos of maze-solving and fast runs
 
 ## 🎥 Media
 
-Robot photographs, PCB images, and testing videos will be added as development progresses.
+Testing videos, fast-run clips, and competition footage can be added to showcase the robot in action.
 
-## 🚀 Future Work
+## 🚀 Future Improvements
 
-- Complete hardware and firmware integration
-- Calibrate encoder-based motor control
-- Implement and test maze-navigation logic
-- Improve motion accuracy and reliability
-- Document test results and final performance
+- Improve maze-solving speed further
+- Refine turning smoothness and trajectory control
+- Continue tuning sensor fusion and control accuracy
+- Improve consistency and reliability under competition conditions
+- Add more project media and technical documentation
+- Continue optimizing performance for future competitions
 
+---
+
+**Built through design, testing, competition experience, and continuous improvement.** 🐭🏁
