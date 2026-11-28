@@ -12,7 +12,7 @@
 
 An **STM32-based autonomous Micromouse robot** designed and developed for competitive maze-solving challenges.
 
-This robot combines a **custom-designed two-layer PCB**, **encoder-based motor control**, **4 ToF sensors**, **gyroscope-assisted navigation**, and a **flood-fill pathfinding algorithm** to autonomously explore and solve maze environments.
+This robot combines a **custom-designed two-layer PCB**, **encoder-based motor control**, **3ToF sensors**, **gyroscope-assisted navigation**, and a **flood-fill pathfinding algorithm** to autonomously explore and solve maze environments.
 
 Developed through multiple stages of hardware design, firmware development, calibration, and real-world testing, the robot has successfully competed in national robotics competitions.
 
