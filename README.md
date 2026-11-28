@@ -1,6 +1,6 @@
 # 🐭 STM32 Micromouse Robot
 
-![Micromouse](media/micromouse.jpg)
+![Micromouse](media/Micromouse_1.jpg)
 
 ![STM32](https://img.shields.io/badge/STM32-03234B?style=flat-square&logo=stmicroelectronics&logoColor=white)
 ![PlatformIO](https://img.shields.io/badge/PlatformIO-F5822A?style=flat-square&logo=platformio&logoColor=white)
