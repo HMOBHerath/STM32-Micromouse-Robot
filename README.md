@@ -1,6 +1,8 @@
 # 🐭 STM32 Micromouse Robot
 
-![Micromouse](media/Micromouse_1.jpg)
+<p align="center">
+  <img src="media/Micromouse_1.jpeg" width="40%" alt="STM32 Micromouse Robot" />
+</p>
 
 ![STM32](https://img.shields.io/badge/STM32-03234B?style=flat-square&logo=stmicroelectronics&logoColor=white)
 ![PlatformIO](https://img.shields.io/badge/PlatformIO-F5822A?style=flat-square&logo=platformio&logoColor=white)
@@ -18,8 +20,21 @@ Developed through multiple stages of hardware design, firmware development, cali
 
 ## 🏆 Competition Achievements
 
-🥉 **Second Runner-Up — MicroMaze 3.0**  
-🏁 **Finalist — SLIIT RoboFest 2026**
+<p align="center">
+  <img src="media/micromaze.jpeg" width="45%" alt="MicroMaze 3.0" />
+  &nbsp;
+  <img src="media/robofest.jpeg" width="45%" alt="SLIIT RoboFest 2026" />
+</p>
+
+<p align="center">
+  <b>🥉 Second Runner-Up — MicroMaze 3.0</b>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <b>🏁 Finalist — SLIIT RoboFest 2026</b>
+</p>
 
 These achievements reflect the robot’s successful performance in competitive autonomous maze-solving events.
 
@@ -31,7 +46,7 @@ These achievements reflect the robot’s successful performance in competitive a
 - **Encoder-Based Motion Control**
 - **Gyroscope-Assisted Turning**
 - **Wall-Following and Alignment Correction**
-- **4 ToF Sensors** for wall detection and navigation feedback
+- **3 ToF Sensors** for wall detection and navigation feedback
 - **Fast-Run Functionality**
 - **Multiple Navigation Modes** including exploration, return, test, and fast run
 - **Custom Two-Layer PCB**
@@ -39,15 +54,41 @@ These achievements reflect the robot’s successful performance in competitive a
 
 ## ⚙️ Hardware
 
-| Component | Purpose |
-|---|---|
-| STM32 Microcontroller | Main processing and control |
-| DC Motors with Encoders | Motion and wheel-speed feedback |
-| 4 ToF Sensors | Wall detection and distance measurement |
-| BMI160 Gyroscope | Angular sensing and heading correction |
-| Custom Two-Layer PCB | Compact electronics integration |
-| Motor Driver | Bidirectional motor control |
-| Power System | Power distribution for motors and control electronics |
+| Component | Model / Specification | Qty | Purpose |
+|---|---|:---:|---|
+| Microcontroller | STM32F411CEU6 Black Pill | 1 | Embedded processing and real-time control |
+| DC Geared Motor | N20 6V 600 RPM with Encoder | 2 | Differential-drive movement and encoder feedback |
+| Motor Driver | TB6612FNG Dual H-Bridge Motor Driver | 1 | Bidirectional motor and speed control |
+| ToF Distance Sensor | ST GY-VL53L0XV2 | 3 | Wall detection and distance measurement |
+| IMU | BMI160 6-Axis Accelerometer & Gyroscope | 1 | Heading correction and turning accuracy |
+| OLED Display | 0.96-inch 128×64 Blue OLED (I2C) | 1 | System status and operating mode display |
+| Battery | 3.7V 500mAh LiPo | 2 | Main power supply |
+| DC-DC Buck Converter | Mini-360 Step-Down Converter | 2 | Voltage regulation |
+| Custom PCB | Custom Two-Layer PCB | 1 | Compact electronic integration |
+
+### Custom PCB Design
+
+The custom two-layer PCB was designed using Altium Designer
+to achieve compact hardware integration, reduce external
+wiring, and improve system reliability.
+
+<p align="center">
+  <img src="media/pcb_top.png" width="31%" alt="PCB Top Layer" />
+  &nbsp;
+  <img src="media/pcb_bottom.png" width="31%" alt="PCB Bottom Layer" />
+  &nbsp;
+  <img src="media/pcb_final.jpeg" width="31%" alt="Final PCB" />
+</p>
+
+<p align="center">
+  <b>Top Layer</b>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <b>Bottom Layer</b>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <b>Final PCB</b>
+</p>
 
 ## 💻 Software & Development Tools
 
@@ -85,21 +126,6 @@ These systems work together to improve straight motion, turn precision, and over
 | Navigation Accuracy Improvements | ✅ Implemented |
 | Competition Participation | ✅ Completed |
 
-## 📸 Project Gallery
-
-Robot photographs, custom PCB images, competition highlights, and maze-solving demonstrations will be included here.
-
-You can add:
-
-- A photo of the Micromouse robot
-- PCB top and bottom views
-- Competition photos from **MicroMaze 3.0**
-- Competition photos from **SLIIT RoboFest 2026**
-- Short GIFs or videos of maze-solving and fast runs
-
-## 🎥 Media
-
-Testing videos, fast-run clips, and competition footage can be added to showcase the robot in action.
 
 ## 🚀 Future Improvements
 
@@ -107,7 +133,6 @@ Testing videos, fast-run clips, and competition footage can be added to showcase
 - Refine turning smoothness and trajectory control
 - Continue tuning sensor fusion and control accuracy
 - Improve consistency and reliability under competition conditions
-- Add more project media and technical documentation
 - Continue optimizing performance for future competitions
 
 ---
